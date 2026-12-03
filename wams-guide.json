@@ -1,0 +1,36 @@
+{
+  "title": "7WAMS Control — Guia Operacional & Auditoria",
+  "version": "1.7",
+  "updatedAt": "2026-12-03",
+  "notice": "Ambiente de teste e auditoria autoritativa do emulador WAMS / WebGL2.",
+  "sections": [
+    {
+      "heading": "Atalhos de Teclado",
+      "items": [
+        { "key": "Alt + Shift + H", "desc": "Recolher ou expandir o menu lateral" },
+        { "key": "Alt + Shift + X", "desc": "Alternar TUDO (MuAuto + Auto-Space)" },
+        { "key": "Alt + Shift + A", "desc": "Alternar apenas MuAuto (postMessage)" },
+        { "key": "Alt + Shift + S", "desc": "Alternar apenas Auto-Space" },
+        { "key": "Alt + Shift + P", "desc": "Capturar posição atual do cursor para X e Y" },
+        { "key": "Alt + Shift + C", "desc": "Exibir ou ocultar o HUD de Personagem na tela" },
+        { "key": "Alt + Shift + G", "desc": "Abrir ou fechar este Guia JSON do GitHub" },
+        { "key": "Alt + Shift + R", "desc": "Recarregar menu sem F5 mantendo configurações" }
+      ]
+    },
+    {
+      "heading": "Dados do Personagem & Sessão (CHAR HUD)",
+      "items": [
+        { "key": "_mu_ident()", "desc": "Lê conta, personagem, mapa e cena diretamente do heap WASM." },
+        { "key": "Rede / PPS", "desc": "Monitora pacotes WebSocket enviados (TX), recebidos (RX) e pacotes/segundo (PPS)." }
+      ]
+    },
+    {
+      "heading": "Lacunas de Edição (Auditoria de Blindagem)",
+      "items": [
+        { "key": "Editar LS", "desc": "Altera mu97k-hwid ou chaves no localStorage para validar vínculo no servidor." },
+        { "key": "Scan / Refinar / Editar Mem", "desc": "Localiza e altera Int32 na memória linear HEAP32 do WASM para testar se o servidor bloqueia valores adulterados no cliente." },
+        { "key": "Clock & AutoClick", "desc": "Simula aceleração de relógio (Speed Hack) e flood de clique para testar rate-limit." }
+      ]
+    }
+  ]
+}
