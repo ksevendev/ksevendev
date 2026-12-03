@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WAMS Menu Flutuante (MuAuto + Auto-Space)
 // @namespace    k7.wams.helper
-// @version      2.1
+// @version      2.2
 // @description  Menu flutuante retrátil para MuAuto e Auto-Space iniciando desligado com atalhos de teclado
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
