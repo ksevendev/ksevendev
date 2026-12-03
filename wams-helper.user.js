@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         7WAMS Menu Flutuante (MuAuto + Auto-Space)
 // @namespace    k7.wams.helper
-// @version      1.5
-// @description  Menu flutuante retrátil para MuAuto e Auto-Space com captura rápida, reload sem F5 e auto-remontagem
+// @version      1.7
+// @description  Menu flutuante retrátil com Guia JSON via GitHub, HUD do personagem, auditoria de lacunas de edição e funções completas WASM/JS
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
@@ -12,16 +12,88 @@
 
 (() => {
   const DEFAULT_CONFIG = {
+    guideJsonUrl: 'https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-guide.json',
     spaceIntervalMs: 180,
     spaceHoldMs: 45,
     pointerPulseMs: 250,
+    autoClickIntervalMs: 150,
+    charHudRefreshMs: 1200,
     startCollapsed: true,
     startLogEnabled: false,
     startExtrasOpen: false,
+    startCharHudOpen: false,
     pointerMode: 'OFF', // 'OFF' | 'KEEP' | 'FIXED'
     fixedX: 640,
     fixedY: 360
   };
+
+  // Fallback local caso wams-guide.json ainda não esteja publicado no GitHub
+  const FALLBACK_GUIDE_JSON = {
+    title: '7WAMS Control — Guia Operacional & Auditoria',
+    version: '1.7 (Fallback Local)',
+    updatedAt: '2026-12-03',
+    notice: 'Publique wams-guide.json no repositório ksevendev para atualizar este modal remotamente sem editar o script.',
+    sections: [
+      {
+        heading: 'Atalhos Rápidos',
+        items: [
+          { key: 'Alt + Shift + H', desc: 'Mostrar ou ocultar o menu lateral' },
+          { key: 'Alt + Shift + X', desc: 'Ativar/Desativar TUDO (MuAuto + Auto-Space)' },
+          { key: 'Alt + Shift + A', desc: 'Ativar/Desativar apenas MuAuto' },
+          { key: 'Alt + Shift + S', desc: 'Ativar/Desativar apenas Auto-Space' },
+          { key: 'Alt + Shift + P', desc: 'Capturar posição atual do ponteiro para X e Y' },
+          { key: 'Alt + Shift + C', desc: 'Abrir/Fechar HUD do Personagem na tela' },
+          { key: 'Alt + Shift + G', desc: 'Abrir/Fechar este Modal de Guia (GitHub JSON)' },
+          { key: 'Alt + Shift + R', desc: 'Recarregar menu sem F5 mantendo estado' }
+        ]
+      },
+      {
+        heading: 'Modos de Ponteiro & WASM',
+        items: [
+          { key: 'Ponteiro: MANTER', desc: 'Fixa o ponteiro onde estava no instante em que MuAuto ligou.' },
+          { key: 'Ponteiro: FIXO', desc: 'Envia eventos de ponteiro continuamente para (X, Y) configurado.' },
+          { key: 'Cur 640x480', desc: 'Converte X,Y da tela para escala interna 640x480 e chama _mu_cursor.' }
+        ]
+      },
+      {
+        heading: 'Lacunas de Edição & Auditoria Servidor',
+        items: [
+          { key: 'Storage / HWID', desc: 'Permite editar mu97k-hwid e chaves locais para validar vínculo de sessão.' },
+          { key: 'Heap Scan / Edit', desc: 'Busca valores Int32 na memória linear WASM (HEAP32) para testar proteção autoritativa.' },
+          { key: 'Clock & AutoClick', desc: 'Testa detecção de Speed Hack e rate-limit de pacotes no servidor.' }
+        ]
+      }
+    ]
+  };
+
+  // --- Hook único de WebSocket para telemetria passiva de pacotes (TX/RX/PPS) ---
+  if (!window.__k7WsHooked && typeof window.WebSocket === 'function') {
+    window.__k7WsHooked = true;
+    window.__k7WsStats = { sockets: 0, txCount: 0, rxCount: 0, txBytes: 0, rxBytes: 0, lastTxAt: 0, ppsWindow: [] };
+    const OrigWS = window.WebSocket;
+    window.WebSocket = function (...args) {
+      const ws = new OrigWS(...args);
+      const st = window.__k7WsStats;
+      st.sockets++;
+      const origSend = ws.send;
+      ws.send = function (data) {
+        const now = performance.now();
+        st.txCount++;
+        st.lastTxAt = now;
+        st.txBytes += data && (data.byteLength || data.length) ? (data.byteLength || data.length) : 0;
+        st.ppsWindow.push(now);
+        while (st.ppsWindow.length && now - st.ppsWindow[0] > 1000) st.ppsWindow.shift();
+        return origSend.apply(this, arguments);
+      };
+      ws.addEventListener('message', (ev) => {
+        st.rxCount++;
+        st.rxBytes += ev.data && (ev.data.byteLength || ev.data.length) ? (ev.data.byteLength || ev.data.length) : 0;
+      });
+      return ws;
+    };
+    window.WebSocket.prototype = OrigWS.prototype;
+    Object.assign(window.WebSocket, OrigWS);
+  }
 
   const mountMenu = (preservedState = null) => {
     if (window.__k7WamsCtrl) {
@@ -36,6 +108,7 @@
             startCollapsed: preservedState.collapsed,
             startLogEnabled: preservedState.logEnabled,
             startExtrasOpen: preservedState.extrasOpen,
+            startCharHudOpen: preservedState.charHudOpen,
             pointerMode: preservedState.pointerMode,
             fixedX: preservedState.fixedX,
             fixedY: preservedState.fixedY
@@ -48,9 +121,14 @@
 
     let muAutoOn = false;
     let spaceOn = false;
+    let autoClickMode = 'OFF'; // 'OFF' | 'L' | 'R'
+    let clockScale = 1;
     let collapsed = CONFIG.startCollapsed;
     let logEnabled = CONFIG.startLogEnabled;
     let extrasOpen = CONFIG.startExtrasOpen;
+    let charHudOpen = CONFIG.startCharHudOpen;
+    let guideModalOpen = false;
+    let cachedGuideData = null;
 
     let pointerMode = CONFIG.pointerMode; // 'OFF' | 'KEEP' | 'FIXED'
     let fixedX = CONFIG.fixedX;
@@ -61,9 +139,13 @@
     let lastPointerY = preservedState?.lastPointerY ?? null;
     let liveLabelEl = null;
     let gapReportEl = null;
+    let heapResultEl = null;
+    let lastHeapHits = [];
 
     let spaceTimerId = null;
     let pointerTimerId = null;
+    let clickTimerId = null;
+    let charHudTimerId = null;
     let remountTimerId = null;
     let isDestroying = false;
 
@@ -71,16 +153,35 @@
     let muAutoCount = preservedState?.muAutoCount ?? 0;
     let ptrCount = preservedState?.ptrCount ?? 0;
     let extraCallCount = preservedState?.extraCallCount ?? 0;
+    let editCount = preservedState?.editCount ?? 0;
     let untrustedCount = 0;
     let lastUntrustedLogAt = 0;
     let lastExtraLogAt = 0;
 
+    // Hook reversível de speed-clock (performance.now)
+    const origPerfNow = performance.now.bind(performance);
+    let clockBaseReal = origPerfNow();
+    let clockBaseVirtual = clockBaseReal;
+    const setClockScale = (scale) => {
+      const s = Math.max(0.5, Math.min(5, Number(scale) || 1));
+      const now = origPerfNow();
+      clockBaseVirtual += (now - clockBaseReal) * clockScale;
+      clockBaseReal = now;
+      clockScale = s;
+      if (clockScale === 1) {
+        performance.now = origPerfNow;
+      } else {
+        performance.now = () => clockBaseVirtual + (origPerfNow() - clockBaseReal) * clockScale;
+      }
+      logDbg(`Clock scale ajustado para ${clockScale}x`, { force: true });
+    };
+
     const logDbg = (msg, { force = false } = {}) => {
       if (!logEnabled) return;
-      const now = performance.now();
+      const now = origPerfNow();
       if (!force && now - lastExtraLogAt < 120) return;
       lastExtraLogAt = now;
-      console.log(`[WAMS v1.5] ${msg}`);
+      console.log(`[WAMS v1.7] ${msg}`);
     };
 
     const getGameWindow = () => (frame && frame.contentWindow ? frame.contentWindow : window);
@@ -115,7 +216,7 @@
       untrustedCount++;
       syncStatsUi();
       if (!logEnabled) return;
-      const now = performance.now();
+      const now = origPerfNow();
       if (now - lastUntrustedLogAt < 400) return;
       lastUntrustedLogAt = now;
       logDbg(`isTrusted=false em ${e.type} (code=${e.code || '-'}, total=${untrustedCount})`, { force: true });
@@ -181,7 +282,6 @@
       }
     };
 
-    // --- Wrapper genérico para qualquer função exportada do Module ---
     const callWasmFn = (fnName, ...args) => {
       const mod = getModule();
       const fn = mod && typeof mod[fnName] === 'function' ? mod[fnName] : null;
@@ -202,7 +302,6 @@
       }
     };
 
-    // Helper seguro para passar string C em HEAP quando há _malloc disponível
     const callWasmWithCString = (fnName, strVal) => {
       const mod = getModule();
       const gw = getGameWindow();
@@ -236,22 +335,55 @@
       }
     };
 
-    const readMuIdentSafe = () => {
+    // --- Leitura estruturada dos dados do personagem (_mu_ident + Module) ---
+    const getCharacterInfo = () => {
       const mod = getModule();
       const gw = getGameWindow();
       const heapU8 = (gw && gw.HEAPU8) || (typeof HEAPU8 !== 'undefined' ? HEAPU8 : (mod && mod.HEAPU8));
-      if (!mod || typeof mod._mu_ident !== 'function' || !heapU8) return null;
-      try {
-        const ptr = mod._mu_ident();
-        if (!ptr) return '';
-        let s = '';
-        for (let i = ptr; i < ptr + 79 && heapU8[i]; i++) {
-          s += String.fromCharCode(heapU8[i]);
-        }
-        return s;
-      } catch (e) {
-        return null;
+
+      let raw = '';
+      let parsed = { account: '', char: '', map: '', scene: '' };
+
+      if (mod && typeof mod._mu_ident === 'function' && heapU8) {
+        try {
+          const ptr = mod._mu_ident();
+          if (ptr) {
+            for (let i = ptr; i < ptr + 79 && heapU8[i]; i++) {
+              raw += String.fromCharCode(heapU8[i]);
+            }
+            const parts = raw.split('\t');
+            const clean = (v) => (v && v !== '-' ? v : '');
+            parsed = {
+              account: clean(parts[0]),
+              char: clean(parts[1]),
+              map: clean(parts[2]),
+              scene: clean(parts[3])
+            };
+          }
+        } catch (e) {}
       }
+
+      const autoWasm = mod && typeof mod._mu_auto_attack_get === 'function' ? mod._mu_auto_attack_get() : null;
+      const sceneFlag = mod && typeof mod._mu_scene_flag === 'function' ? mod._mu_scene_flag() : null;
+      let hwid = '';
+      try { hwid = localStorage.getItem('mu97k-hwid') || ''; } catch (e) {}
+
+      const wsSt = window.__k7WsStats || { txCount: 0, rxCount: 0, ppsWindow: [] };
+      const now = origPerfNow();
+      const pps = wsSt.ppsWindow ? wsSt.ppsWindow.filter((t) => now - t <= 1000).length : 0;
+
+      return {
+        raw,
+        ...parsed,
+        autoWasm,
+        sceneFlag,
+        hwid,
+        tx: wsSt.txCount || 0,
+        rx: wsSt.rxCount || 0,
+        pps,
+        clockScale,
+        runtime: gw.muRuntime ? 1 : 0
+      };
     };
 
     const toGame640x480 = (px, py) => {
@@ -274,18 +406,58 @@
       syncStatsUi();
     };
 
-    const inspectGapsAndState = () => {
+    // --- Scanner e Editor de Heap WASM (Int32) para testar lacunas de edição ---
+    const getHeap32View = () => {
       const gw = getGameWindow();
       const mod = getModule();
+      const heapU8 = (gw && gw.HEAPU8) || (typeof HEAPU8 !== 'undefined' ? HEAPU8 : (mod && mod.HEAPU8));
+      if (!heapU8 || !heapU8.buffer) return null;
+      return new Int32Array(heapU8.buffer);
+    };
+
+    const scanHeapInt32 = (targetVal, filterAddrs = null) => {
+      const h32 = getHeap32View();
+      if (!h32) return [];
+      const val = Number(targetVal) | 0;
+      const hits = [];
+      if (Array.isArray(filterAddrs) && filterAddrs.length > 0) {
+        for (let i = 0; i < filterAddrs.length; i++) {
+          const byteAddr = filterAddrs[i];
+          const idx = byteAddr >> 2;
+          if (idx >= 0 && idx < h32.length && h32[idx] === val) {
+            hits.push(byteAddr);
+          }
+        }
+      } else {
+        for (let idx = 16; idx < h32.length; idx++) {
+          if (h32[idx] === val) {
+            hits.push(idx << 2);
+            if (hits.length >= 250) break;
+          }
+        }
+      }
+      lastHeapHits = hits;
+      return hits;
+    };
+
+    const writeHeapInt32 = (byteAddr, newVal) => {
+      const h32 = getHeap32View();
+      const addr = Number(byteAddr) | 0;
+      const idx = addr >> 2;
+      if (!h32 || idx < 0 || idx >= h32.length) return false;
+      const oldVal = h32[idx];
+      h32[idx] = Number(newVal) | 0;
+      editCount++;
+      logDbg(`HEAP32[0x${addr.toString(16)}] alterado: ${oldVal} -> ${h32[idx]}`, { force: true });
+      syncStatsUi();
+      return true;
+    };
+
+    const inspectGapsAndState = () => {
+      const info = getCharacterInfo();
+      const gw = getGameWindow();
       const canvas = getGameTarget();
       const rect = canvas && canvas.getBoundingClientRect ? canvas.getBoundingClientRect() : null;
-
-      const autoWasm = mod && typeof mod._mu_auto_attack_get === 'function' ? mod._mu_auto_attack_get() : 'N/A';
-      const sceneFlag = mod && typeof mod._mu_scene_flag === 'function' ? mod._mu_scene_flag() : 'N/A';
-      const identRaw = readMuIdentSafe();
-      const hasMiniaudio = !!gw.miniaudio;
-      const hasCred = !!gw.muCred;
-      const runtimeFlag = gw.muRuntime ? 1 : 0;
 
       const brObj = gw.Browser || (typeof Browser !== 'undefined' ? Browser : null);
       const brMouse = brObj ? `${Math.round(brObj.mouseX || 0)},${Math.round(brObj.mouseY || 0)}` : 'n/a';
@@ -295,17 +467,20 @@
       const mlInfo = mlObj ? `mode:${mlObj.timingMode} frame:${mlObj.currentFrameNumber}` : 'n/a';
 
       const summary = [
-        `rt:${runtimeFlag} autoWasm:${autoWasm} scene:${sceneFlag} ident:"${identRaw ?? 'n/a'}"`,
+        `char:"${info.char || '-'}" acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
+        `rt:${info.runtime} autoWasm:${info.autoWasm ?? 'n/a'} sceneFlag:${info.sceneFlag ?? 'n/a'} clock:${clockScale}x`,
         `brMouse:${brMouse} lock:${ptrLock} | ${mlInfo}`,
+        `WS: TX=${info.tx} RX=${info.rx} PPS=${info.pps}`,
+        `hwid: ${info.hwid || '(vazio)'}`,
         `canvas:${rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : 'n/a'} (base 640x480)`,
-        `lacunas: msgSemSourceCheck | isTrustedLivre(${untrustedCount}) | audio5Hz:${hasMiniaudio ? 'on' : 'off'} | credGlobal:${hasCred ? 'sim' : 'nao'}`
+        `lacunas EDIT: localStorage(hwid) | HEAP32/HEAPU8 linear aberto | Browser.mouseX/Y | postMessage sem source`
       ].join('\n');
 
       if (gapReportEl) {
         gapReportEl.textContent = summary;
       }
       logDbg(`Inspect:\n${summary}`, { force: true });
-      return { runtimeFlag, autoWasm, sceneFlag, identRaw, brMouse, ptrLock, hasMiniaudio, hasCred, untrustedCount };
+      return info;
     };
 
     // --- Lógica principal de comunicação e teclas ---
@@ -339,7 +514,370 @@
       }
     };
 
-    // --- Construção do Menu Flutuante Retrátil ---
+    const setAutoClickMode = (mode) => {
+      const next = ['OFF', 'L', 'R'].includes(mode) ? mode : 'OFF';
+      autoClickMode = next;
+      if (clickTimerId) {
+        clearInterval(clickTimerId);
+        clickTimerId = null;
+      }
+      if (autoClickMode !== 'OFF') {
+        const fnName = autoClickMode === 'L' ? '_mu_lbutton' : '_mu_rbutton';
+        const pulseClick = () => {
+          callWasmFn(fnName, 1);
+          setTimeout(() => callWasmFn(fnName, 0), 40);
+        };
+        pulseClick();
+        clickTimerId = setInterval(pulseClick, CONFIG.autoClickIntervalMs);
+      }
+      syncUi();
+    };
+
+    // --- HUD Flutuante do Personagem na Tela (Canto Superior Esquerdo) ---
+    const charHudEl = document.createElement('div');
+    charHudEl.id = 'k7CharHud';
+    Object.assign(charHudEl.style, {
+      position: 'fixed',
+      top: '16px',
+      left: '16px',
+      zIndex: '2147483646',
+      minWidth: '220px',
+      maxWidth: '300px',
+      padding: '10px 12px',
+      borderRadius: '10px',
+      background: 'rgba(13, 17, 23, 0.92)',
+      backdropFilter: 'blur(8px)',
+      border: '1px solid rgba(56, 189, 248, 0.35)',
+      color: '#e6edf3',
+      fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
+      fontSize: '11px',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
+      display: charHudOpen ? 'flex' : 'none',
+      flexDirection: 'column',
+      gap: '6px',
+      userSelect: 'none'
+    });
+
+    const hudHeader = document.createElement('div');
+    Object.assign(hudHeader.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      borderBottom: '1px solid rgba(255,255,255,0.1)',
+      paddingBottom: '4px',
+      fontWeight: '800',
+      fontSize: '10px',
+      color: '#38bdf8',
+      letterSpacing: '0.6px'
+    });
+    const hudTitle = document.createElement('span');
+    hudTitle.textContent = 'PERSONAGEM & SESSÃO';
+    const hudCloseBtn = document.createElement('button');
+    hudCloseBtn.type = 'button';
+    hudCloseBtn.textContent = '✕';
+    Object.assign(hudCloseBtn.style, {
+      background: 'transparent',
+      border: 'none',
+      color: '#9ca3af',
+      cursor: 'pointer',
+      fontSize: '12px',
+      padding: '0 2px'
+    });
+    hudHeader.append(hudTitle, hudCloseBtn);
+
+    const hudBody = document.createElement('div');
+    Object.assign(hudBody.style, {
+      display: 'grid',
+      gridTemplateColumns: '76px 1fr',
+      gap: '3px 6px',
+      fontFamily: 'monospace',
+      fontSize: '10.5px',
+      color: '#cbd5e1'
+    });
+
+    const makeHudRow = (label) => {
+      const k = document.createElement('span');
+      k.textContent = label;
+      k.style.color = '#64748b';
+      const v = document.createElement('span');
+      v.textContent = '-';
+      v.style.wordBreak = 'break-all';
+      hudBody.append(k, v);
+      return v;
+    };
+
+    const hudCharVal = makeHudRow('Personagem:');
+    const hudAccVal = makeHudRow('Conta:');
+    const hudMapVal = makeHudRow('Mapa:');
+    const hudSceneVal = makeHudRow('Cena:');
+    const hudAutoVal = makeHudRow('MuAuto/WASM:');
+    const hudNetVal = makeHudRow('Rede/Clock:');
+    const hudHwidVal = makeHudRow('HWID:');
+
+    charHudEl.append(hudHeader, hudBody);
+    stage.appendChild(charHudEl);
+
+    const refreshCharHud = () => {
+      if (!charHudOpen) return;
+      const info = getCharacterInfo();
+      hudCharVal.textContent = info.char || '(não logado)';
+      hudAccVal.textContent = info.account || '-';
+      hudMapVal.textContent = info.map || '-';
+      hudSceneVal.textContent = `${info.scene || '-'} (flag=${info.sceneFlag ?? '-'})`;
+      hudAutoVal.textContent = `UI=${muAutoOn ? 'ON' : 'OFF'} | WASM=${info.autoWasm ?? '-'}`;
+      hudNetVal.textContent = `TX:${info.tx} RX:${info.rx} (${info.pps} pps) | ${info.clockScale}x`;
+      hudHwidVal.textContent = info.hwid ? `${info.hwid.slice(0, 17)}...` : '(vazio)';
+      hudHwidVal.title = info.hwid || '';
+    };
+
+    const setCharHudOpen = (open) => {
+      charHudOpen = !!open;
+      charHudEl.style.display = charHudOpen ? 'flex' : 'none';
+      if (charHudTimerId) {
+        clearInterval(charHudTimerId);
+        charHudTimerId = null;
+      }
+      if (charHudOpen) {
+        refreshCharHud();
+        charHudTimerId = setInterval(refreshCharHud, CONFIG.charHudRefreshMs);
+      }
+      syncUi();
+    };
+
+    hudCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setCharHudOpen(false);
+    });
+
+    // --- Modal de Guia Remoto via GitHub JSON ---
+    const modalBackdrop = document.createElement('div');
+    modalBackdrop.id = 'k7GuideModal';
+    Object.assign(modalBackdrop.style, {
+      position: 'fixed',
+      inset: '0',
+      zIndex: '2147483647',
+      background: 'rgba(2, 6, 23, 0.78)',
+      backdropFilter: 'blur(6px)',
+      display: 'none',
+      alignItems: 'center',
+      justifyContent: 'center',
+      padding: '20px',
+      fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif'
+    });
+
+    const modalCard = document.createElement('div');
+    Object.assign(modalCard.style, {
+      width: 'min(640px, 95vw)',
+      maxHeight: '85vh',
+      display: 'flex',
+      flexDirection: 'column',
+      borderRadius: '12px',
+      background: '#0f172a',
+      border: '1px solid rgba(56, 189, 248, 0.35)',
+      color: '#f1f5f9',
+      boxShadow: '0 20px 50px rgba(0,0,0,0.75)',
+      overflow: 'hidden'
+    });
+
+    const modalTop = document.createElement('div');
+    Object.assign(modalTop.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      padding: '12px 16px',
+      background: '#1e293b',
+      borderBottom: '1px solid rgba(255,255,255,0.1)'
+    });
+
+    const modalTitleEl = document.createElement('div');
+    modalTitleEl.style.fontWeight = '800';
+    modalTitleEl.style.fontSize = '14px';
+    modalTitleEl.textContent = 'Guia 7WAMS';
+
+    const modalActions = document.createElement('div');
+    Object.assign(modalActions.style, { display: 'flex', gap: '8px', alignItems: 'center' });
+
+    const modalSyncBtn = document.createElement('button');
+    modalSyncBtn.type = 'button';
+    modalSyncBtn.textContent = 'Sincronizar GitHub';
+    Object.assign(modalSyncBtn.style, {
+      padding: '4px 10px',
+      borderRadius: '6px',
+      border: '1px solid rgba(34, 211, 238, 0.4)',
+      background: '#083344',
+      color: '#67e8f9',
+      fontSize: '11px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    const modalCloseBtn = document.createElement('button');
+    modalCloseBtn.type = 'button';
+    modalCloseBtn.textContent = 'Fechar';
+    Object.assign(modalCloseBtn.style, {
+      padding: '4px 10px',
+      borderRadius: '6px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#334155',
+      color: '#f8fafc',
+      fontSize: '11px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    modalActions.append(modalSyncBtn, modalCloseBtn);
+    modalTop.append(modalTitleEl, modalActions);
+
+    const modalContent = document.createElement('div');
+    Object.assign(modalContent.style, {
+      padding: '14px 16px',
+      overflowY: 'auto',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '12px',
+      fontSize: '12px',
+      lineHeight: '1.45'
+    });
+
+    modalCard.append(modalTop, modalContent);
+    modalBackdrop.appendChild(modalCard);
+    stage.appendChild(modalBackdrop);
+
+    const renderGuideJson = (guideObj, sourceTag) => {
+      const g = guideObj && typeof guideObj === 'object' ? guideObj : FALLBACK_GUIDE_JSON;
+      const charInfo = getCharacterInfo();
+
+      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v1.7'})`;
+      modalContent.innerHTML = '';
+
+      // Banner contextual adaptado com os dados atuais da página/personagem
+      const ctxBanner = document.createElement('div');
+      Object.assign(ctxBanner.style, {
+        padding: '8px 10px',
+        borderRadius: '8px',
+        background: 'rgba(14, 116, 144, 0.2)',
+        border: '1px solid rgba(34, 211, 238, 0.3)',
+        fontSize: '11px',
+        color: '#bae6fd',
+        fontFamily: 'monospace'
+      });
+      ctxBanner.textContent =
+        `Fonte: ${sourceTag} | Página: ${location.pathname} | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'} | Ponteiro: ${pointerMode} (${fixedX},${fixedY})`;
+      modalContent.appendChild(ctxBanner);
+
+      if (g.notice) {
+        const noticeEl = document.createElement('div');
+        Object.assign(noticeEl.style, {
+          padding: '8px 10px',
+          borderRadius: '8px',
+          background: 'rgba(245, 158, 11, 0.14)',
+          border: '1px solid rgba(245, 158, 11, 0.35)',
+          color: '#fde68a',
+          fontSize: '11px'
+        });
+        noticeEl.textContent = String(g.notice);
+        modalContent.appendChild(noticeEl);
+      }
+
+      const sections = Array.isArray(g.sections) ? g.sections : [];
+      sections.forEach((sec) => {
+        const box = document.createElement('div');
+        Object.assign(box.style, {
+          padding: '10px 12px',
+          borderRadius: '8px',
+          background: 'rgba(30, 41, 59, 0.65)',
+          border: '1px solid rgba(255,255,255,0.08)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '6px'
+        });
+
+        const h = document.createElement('div');
+        h.textContent = sec.heading || 'Seção';
+        Object.assign(h.style, {
+          fontWeight: '800',
+          fontSize: '12px',
+          color: '#38bdf8'
+        });
+        box.appendChild(h);
+
+        const items = Array.isArray(sec.items) ? sec.items : [];
+        items.forEach((it) => {
+          const row = document.createElement('div');
+          Object.assign(row.style, {
+            display: 'flex',
+            gap: '8px',
+            alignItems: 'baseline',
+            fontSize: '11.5px'
+          });
+
+          const badge = document.createElement('span');
+          badge.textContent = it.key || '•';
+          Object.assign(badge.style, {
+            padding: '1px 6px',
+            borderRadius: '4px',
+            background: '#0f172a',
+            border: '1px solid rgba(148, 163, 184, 0.3)',
+            color: '#7dd3fc',
+            fontFamily: 'monospace',
+            fontSize: '10.5px',
+            whiteSpace: 'nowrap'
+          });
+
+          const desc = document.createElement('span');
+          desc.textContent = it.desc || '';
+          desc.style.color = '#e2e8f0';
+
+          row.append(badge, desc);
+          box.appendChild(row);
+        });
+
+        modalContent.appendChild(box);
+      });
+    };
+
+    const loadGuideFromGithub = async (forceRefresh = false) => {
+      if (cachedGuideData && !forceRefresh) {
+        renderGuideJson(cachedGuideData, 'Cache GitHub JSON');
+        return;
+      }
+      modalContent.innerHTML = '<div style="color:#94a3b8;padding:12px;">Carregando guia JSON do GitHub...</div>';
+      try {
+        const res = await fetch(`${CONFIG.guideJsonUrl}?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        cachedGuideData = data;
+        renderGuideJson(data, 'GitHub JSON Live');
+        logDbg('Guia JSON carregado do GitHub.', { force: true });
+      } catch (err) {
+        renderGuideJson(FALLBACK_GUIDE_JSON, `Fallback Local (${err.message})`);
+        logDbg(`Falha ao buscar guia JSON no GitHub (${err.message}); usando fallback.`, { force: true });
+      }
+    };
+
+    const setGuideModalOpen = (open) => {
+      guideModalOpen = !!open;
+      modalBackdrop.style.display = guideModalOpen ? 'flex' : 'none';
+      if (guideModalOpen) {
+        loadGuideFromGithub(false);
+      }
+    };
+
+    modalSyncBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      loadGuideFromGithub(true);
+    });
+
+    modalCloseBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setGuideModalOpen(false);
+    });
+
+    modalBackdrop.addEventListener('click', (e) => {
+      if (e.target === modalBackdrop) setGuideModalOpen(false);
+    });
+
+    // --- Construção do Menu Flutuante Retrátil Direito ---
     const root = document.createElement('div');
     root.id = 'k7WamsDock';
     Object.assign(root.style, {
@@ -390,7 +928,7 @@
 
     const panel = document.createElement('div');
     Object.assign(panel.style, {
-      width: '264px',
+      width: '272px',
       maxHeight: '90vh',
       overflowY: 'auto',
       background: 'rgba(22, 27, 34, 0.96)',
@@ -419,25 +957,35 @@
     });
 
     const headerTitle = document.createElement('span');
-    headerTitle.textContent = 'WAMS CONTROL v1.5';
+    headerTitle.textContent = '7WAMS v1.7';
 
-    const reloadBtn = document.createElement('button');
-    reloadBtn.type = 'button';
-    reloadBtn.textContent = 'RELOAD';
-    reloadBtn.title = 'Atualizar menu na hora sem F5 (Alt + Shift + R)';
-    Object.assign(reloadBtn.style, {
-      padding: '2px 6px',
-      borderRadius: '4px',
-      border: '1px solid rgba(34, 211, 238, 0.35)',
-      background: '#083344',
-      color: '#67e8f9',
-      fontSize: '9px',
-      fontWeight: '700',
-      cursor: 'pointer',
-      letterSpacing: '0.4px'
-    });
+    const topBtnGroup = document.createElement('div');
+    Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
 
-    header.append(headerTitle, reloadBtn);
+    const makeTopPill = (txt, title, bg, border, color) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = txt;
+      b.title = title;
+      Object.assign(b.style, {
+        padding: '2px 6px',
+        borderRadius: '4px',
+        border: `1px solid ${border}`,
+        background: bg,
+        color,
+        fontSize: '9px',
+        fontWeight: '700',
+        cursor: 'pointer'
+      });
+      return b;
+    };
+
+    const guideBtn = makeTopPill('GUIA', 'Abrir Modal de Guia (GitHub JSON) - Alt+Shift+G', '#1e3a8a', 'rgba(96,165,250,0.45)', '#93c5fd');
+    const charHudBtn = makeTopPill('CHAR', 'Exibir HUD do Personagem na tela - Alt+Shift+C', '#134e4a', 'rgba(45,212,191,0.45)', '#5eead4');
+    const reloadBtn = makeTopPill('RELOAD', 'Atualizar menu sem F5 - Alt+Shift+R', '#083344', 'rgba(34,211,238,0.35)', '#67e8f9');
+
+    topBtnGroup.append(guideBtn, charHudBtn, reloadBtn);
+    header.append(headerTitle, topBtnGroup);
 
     const makeActionBtn = (label, hotkeyText) => {
       const b = document.createElement('button');
@@ -533,7 +1081,7 @@
       inp.value = String(val);
       inp.title = placeholder;
       Object.assign(inp.style, {
-        width: '72px',
+        width: '74px',
         padding: '3px 6px',
         borderRadius: '5px',
         border: '1px solid rgba(255,255,255,0.2)',
@@ -574,7 +1122,7 @@
     intervalInput.step = '10';
     intervalInput.value = String(CONFIG.spaceIntervalMs);
     Object.assign(intervalInput.style, {
-      width: '72px',
+      width: '74px',
       padding: '3px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(255,255,255,0.2)',
@@ -586,7 +1134,7 @@
     intervalInput.addEventListener('keydown', (e) => e.stopPropagation());
     intervalWrap.appendChild(intervalInput);
 
-    // --- Seção completa: TODAS as funções + Lacunas ---
+    // --- Seção completa: TODAS as funções + Lacunas de Edição ---
     const extrasToggleBtn = makeActionBtn('Todas Funções & Lacunas: OFF', 'Menu');
 
     const extrasBox = document.createElement('div');
@@ -661,7 +1209,7 @@
       return inp;
     };
 
-    // 1. Entrada & Mira (_mu_lbutton, _mu_rbutton, _mu_cursor, _mu_stick, _mu_key)
+    // 1. Entrada & Mira
     const secInput = makeSecTitle('1. ENTRADA & MIRA (WASM)');
     const gInput = makeGrid(2);
     const lBtnDown = makeSmallBtn('L-Down', '_mu_lbutton(1)');
@@ -674,10 +1222,10 @@
 
     const stickRow = document.createElement('div');
     Object.assign(stickRow.style, { display: 'flex', gap: '4px', alignItems: 'center', fontSize: '9.5px', color: '#8b949e' });
-    const sxInput = makeParamInput('stickX (-100..100)', '0', '54px');
-    const syInput = makeParamInput('stickY (-100..100)', '0', '54px');
-    const vkInput = makeParamInput('vk (ex: 32)', '32', '42px');
-    const chInput = makeParamInput('ch (ex: 32)', '32', '42px');
+    const sxInput = makeParamInput('stickX (-100..100)', '0', '48px');
+    const syInput = makeParamInput('stickY (-100..100)', '0', '48px');
+    const vkInput = makeParamInput('vk (ex: 32)', '32', '40px');
+    const chInput = makeParamInput('ch (ex: 32)', '32', '40px');
     const keyPulseBtn = makeSmallBtn('Key', '_mu_key(1/0, vk, ch)');
     stickRow.append(sxInput, syInput, vkInput, chInput, keyPulseBtn);
 
@@ -691,7 +1239,7 @@
     const enterWorldBtn = makeSmallBtn('EnterWorld', '_mu_enter_world(1)');
     const minimapBtn = makeSmallBtn('Minimap', '_mu_minimap_toggle()');
     const flushMeshBtn = makeSmallBtn('MeshFlush', '_mu_mesh_flush()');
-    const identBtn = makeSmallBtn('Ident', '_mu_ident() + heap');
+    const identBtn = makeSmallBtn('Char Info', 'Lê _mu_ident() e exibe no HUD/Diagnóstico');
     gGame.append(autoAtk1Btn, autoAtk0Btn, autoGetBtn, sceneFlagBtn, enterWorldBtn, minimapBtn, flushMeshBtn, identBtn);
 
     // 3. Servidor & Chat
@@ -722,8 +1270,17 @@
     const loopResumeBtn = makeSmallBtn('LoopResume', 'MainLoop.resume()');
     gSys.append(netDropBtn, audible1Btn, audible0Btn, pageShowBtn, pageHid1Btn, pageHid0Btn, loopPauseBtn, loopResumeBtn);
 
-    // 5. postMessage & Fatal Test
-    const secMsg = makeSecTitle('5. POSTMESSAGE & FATAL OVERLAY');
+    // 5. Vetores de Teste Anti-Hack / Auditoria Servidor
+    const secHack = makeSecTitle('5. TESTES ANTI-HACK / AUDITORIA');
+    const gHack = makeGrid(2);
+    const autoClickBtn = makeSmallBtn('AutoClick: OFF', 'Spam controlado de L/R button');
+    const clockBtn = makeSmallBtn('Clock: 1x', 'Escala performance.now (1x / 1.5x / 2x)');
+    const resetHwidBtn = makeSmallBtn('Reset HWID', 'Remove mu97k-hwid do localStorage', '#3b1818');
+    const credTestBtn = makeSmallBtn('Cred Test', 'Envia postMessage mu-login de teste');
+    gHack.append(autoClickBtn, clockBtn, resetHwidBtn, credTestBtn);
+
+    // 6. postMessage & Fatal Test
+    const secMsg = makeSecTitle('6. POSTMESSAGE & FATAL OVERLAY');
     const gMsg = makeGrid(2);
     const msgAuto1Btn = makeSmallBtn('Msg mu-auto:1', 'postMessage mu-auto on=1');
     const msgAuto0Btn = makeSmallBtn('Msg mu-auto:0', 'postMessage mu-auto on=0');
@@ -731,9 +1288,40 @@
     const fatalTestBtn = makeSmallBtn('FatalTest', 'postMessage mu-fatal-test', '#3b1818');
     gMsg.append(msgAuto1Btn, msgAuto0Btn, fatalCodeInput, fatalTestBtn);
 
-    // 6. Observador de Estado & Lacunas
-    const secGap = makeSecTitle('6. OBSERVADOR DE ESTADO & LACUNAS');
-    const inspectBtn = makeSmallBtn('Atualizar Diagnóstico & Lacunas', 'Lê Module, Browser, MainLoop e lacunas do shell', '#1e3a5f');
+    // 7. Lacunas de "EDITAR" (Storage + Memória Linear WASM HEAP32)
+    const secEdit = makeSecTitle('7. LACUNAS DE EDITAR (STORAGE / HEAP)');
+    const storageRow = document.createElement('div');
+    Object.assign(storageRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
+    const stKeyInput = makeParamInput('chave localStorage', 'mu97k-hwid', '90px');
+    const stValInput = makeParamInput('novo valor', '');
+    const stSetBtn = makeSmallBtn('Editar LS', 'Grava valor no localStorage', '#312e81');
+    storageRow.append(stKeyInput, stValInput, stSetBtn);
+
+    const heapScanRow = document.createElement('div');
+    Object.assign(heapScanRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
+    const heapSearchInput = makeParamInput('valor Int32', '100', '74px');
+    const heapScanBtn = makeSmallBtn('Scan', 'Busca Int32 na memória WASM');
+    const heapRefineBtn = makeSmallBtn('Refinar', 'Filtra endereços encontrados');
+    heapScanRow.append(heapSearchInput, heapScanBtn, heapRefineBtn);
+
+    const heapWriteRow = document.createElement('div');
+    Object.assign(heapWriteRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
+    const heapAddrInput = makeParamInput('endereço (ex: 0x1040)', '', '90px');
+    const heapNewValInput = makeParamInput('novo Int32', '9999', '66px');
+    const heapWriteBtn = makeSmallBtn('Editar Mem', 'Escreve Int32 em HEAP32', '#4c1d95');
+    heapWriteRow.append(heapAddrInput, heapNewValInput, heapWriteBtn);
+
+    heapResultEl = document.createElement('div');
+    Object.assign(heapResultEl.style, {
+      fontSize: '9px',
+      color: '#a5b4fc',
+      fontFamily: 'monospace'
+    });
+    heapResultEl.textContent = 'Heap Scan: pronto (0 hits).';
+
+    // 8. Observador de Estado & Lacunas
+    const secGap = makeSecTitle('8. OBSERVADOR DE ESTADO & LACUNAS');
+    const inspectBtn = makeSmallBtn('Atualizar Diagnóstico & Lacunas', 'Lê Module, WebSocket, HWID, Browser e lacunas', '#1e3a5f');
 
     gapReportEl = document.createElement('pre');
     Object.assign(gapReportEl.style, {
@@ -749,14 +1337,16 @@
       wordBreak: 'break-word',
       fontFamily: 'monospace'
     });
-    gapReportEl.textContent = 'Abra ou clique em "Atualizar Diagnóstico & Lacunas".';
+    gapReportEl.textContent = 'Clique em "Atualizar Diagnóstico & Lacunas" para auditar.';
 
     extrasBox.append(
       secInput, gInput, stickRow,
       secGame, gGame,
       secSrvChat, srvChatRow, chatRow,
       secSys, gSys,
+      secHack, gHack,
       secMsg, gMsg,
+      secEdit, storageRow, heapScanRow, heapWriteRow, heapResultEl,
       secGap, inspectBtn, gapReportEl
     );
 
@@ -770,7 +1360,7 @@
       borderRadius: '6px',
       background: 'rgba(13, 17, 23, 0.75)',
       border: '1px solid rgba(255,255,255,0.08)',
-      fontSize: '9.5px',
+      fontSize: '9px',
       color: '#8b949e',
       fontFamily: 'monospace'
     });
@@ -807,9 +1397,9 @@
     telemetryBox.append(statsText, controlsRight);
 
     const hint = document.createElement('div');
-    hint.textContent = 'Pegar: Alt+Shift+P • Reload: Alt+Shift+R';
+    hint.textContent = 'Guia: Alt+Shift+G • Char: Alt+Shift+C • Pegar: Alt+Shift+P';
     Object.assign(hint.style, {
-      fontSize: '10px',
+      fontSize: '9.5px',
       color: '#6e7681',
       textAlign: 'center',
       marginTop: '2px'
@@ -840,14 +1430,15 @@
     };
 
     const syncStatsUi = () => {
-      statsText.textContent = `SP:${spaceCount} AU:${muAutoCount} PT:${ptrCount} EX:${extraCallCount} UT:${untrustedCount}`;
+      const wsTx = window.__k7WsStats ? window.__k7WsStats.txCount : 0;
+      statsText.textContent = `SP:${spaceCount} AU:${muAutoCount} PT:${ptrCount} ED:${editCount} TX:${wsTx}`;
       logBtn.textContent = logEnabled ? 'LOG:ON' : 'LOG:OFF';
       logBtn.style.background = logEnabled ? '#0e7490' : '#21262d';
       logBtn.style.borderColor = logEnabled ? '#22d3ee' : 'rgba(255,255,255,0.16)';
     };
 
     const syncUi = () => {
-      const anyOn = muAutoOn || spaceOn;
+      const anyOn = muAutoOn || spaceOn || autoClickMode !== 'OFF';
       const bothOn = muAutoOn && spaceOn;
 
       bothRow.left.textContent = bothOn ? 'TUDO: ON' : 'TUDO: OFF';
@@ -855,6 +1446,9 @@
       spaceRow.left.textContent = spaceOn ? 'Auto-Space: ON' : 'Auto-Space: OFF';
       extrasToggleBtn.left.textContent = extrasOpen ? 'Todas Funções & Lacunas: ON' : 'Todas Funções & Lacunas: OFF';
       extrasBox.style.display = extrasOpen ? 'flex' : 'none';
+
+      autoClickBtn.textContent = `AutoClick: ${autoClickMode}`;
+      clockBtn.textContent = `Clock: ${clockScale}x`;
 
       const ptrLabelMap = {
         OFF: 'Ponteiro: OFF',
@@ -868,10 +1462,14 @@
       styleBtnState(spaceRow.btn, spaceOn, '#047857', '#34d399');
       styleBtnState(ptrRow.btn, pointerMode !== 'OFF', '#7c2d12', '#fb923c');
       styleBtnState(extrasToggleBtn.btn, extrasOpen, '#312e81', '#818cf8');
+      styleBtnState(autoClickBtn, autoClickMode !== 'OFF', '#7c2d12', '#fb923c');
+      styleBtnState(clockBtn, clockScale !== 1, '#7f1d1d', '#f87171');
+
+      charHudBtn.style.background = charHudOpen ? '#0f766e' : '#134e4a';
 
       tabDot.style.background = anyOn ? '#22d3ee' : '#6e7681';
       tabArrow.textContent = collapsed ? '◀' : '▶';
-      root.style.transform = collapsed ? 'translateX(264px)' : 'translateX(0)';
+      root.style.transform = collapsed ? 'translateX(272px)' : 'translateX(0)';
       syncLivePointerLabel();
       syncStatsUi();
     };
@@ -927,6 +1525,7 @@
         anchoredY = null;
         sendMuAuto(false);
       }
+      refreshCharHud();
       syncUi();
     };
 
@@ -959,6 +1558,7 @@
       collapsed,
       logEnabled,
       extrasOpen,
+      charHudOpen,
       pointerMode,
       fixedX,
       fixedY,
@@ -967,7 +1567,8 @@
       spaceCount,
       muAutoCount,
       ptrCount,
-      extraCallCount
+      extraCallCount,
+      editCount
     });
 
     const reloadMenu = ({ keepState = true } = {}) => {
@@ -1004,6 +1605,8 @@
 
     // --- Eventos principais ---
     tabBtn.addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(!collapsed); });
+    guideBtn.addEventListener('click', (e) => { e.stopPropagation(); setGuideModalOpen(!guideModalOpen); });
+    charHudBtn.addEventListener('click', (e) => { e.stopPropagation(); setCharHudOpen(!charHudOpen); });
     reloadBtn.addEventListener('click', (e) => { e.stopPropagation(); reloadMenu({ keepState: true }); });
     bothRow.btn.addEventListener('click', (e) => { e.stopPropagation(); setBoth(!(muAutoOn && spaceOn)); });
     autoRow.btn.addEventListener('click', (e) => { e.stopPropagation(); setMuAuto(!muAutoOn); });
@@ -1055,10 +1658,9 @@
 
     identBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const raw = readMuIdentSafe();
       extraCallCount++;
-      logDbg(`_mu_ident -> "${raw}"`, { force: true });
-      if (gapReportEl) gapReportEl.textContent = `ident: "${raw ?? 'n/a'}"`;
+      setCharHudOpen(true);
+      inspectGapsAndState();
       syncStatsUi();
     });
 
@@ -1108,11 +1710,87 @@
       }
     });
 
+    autoClickBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const order = ['OFF', 'L', 'R'];
+      setAutoClickMode(order[(order.indexOf(autoClickMode) + 1) % order.length]);
+    });
+
+    clockBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const order = [1, 1.5, 2];
+      const next = order[(order.indexOf(clockScale) + 1) % order.length];
+      setClockScale(next);
+      syncUi();
+    });
+
+    resetHwidBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      try {
+        localStorage.removeItem('mu97k-hwid');
+        editCount++;
+        logDbg('localStorage mu97k-hwid removido.', { force: true });
+        inspectGapsAndState();
+        refreshCharHud();
+        syncStatsUi();
+      } catch (err) {}
+    });
+
+    credTestBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      postToGame({ type: 'mu-login', u: 'audit_user', p: 'audit_pass' });
+    });
+
     msgAuto1Btn.addEventListener('click', (e) => { e.stopPropagation(); postToGame({ type: 'mu-auto', on: 1 }); });
     msgAuto0Btn.addEventListener('click', (e) => { e.stopPropagation(); postToGame({ type: 'mu-auto', on: 0 }); });
     fatalTestBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       postToGame({ type: 'mu-fatal-test', code: String(fatalCodeInput.value || 'crash').trim() });
+    });
+
+    // --- Eventos das Lacunas de EDITAR ---
+    stSetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const k = String(stKeyInput.value || '').trim();
+      if (!k) return;
+      try {
+        localStorage.setItem(k, String(stValInput.value || ''));
+        editCount++;
+        logDbg(`localStorage.setItem("${k}", "${stValInput.value}")`, { force: true });
+        inspectGapsAndState();
+        refreshCharHud();
+        syncStatsUi();
+      } catch (err) {}
+    });
+
+    heapScanBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const hits = scanHeapInt32(heapSearchInput.value, null);
+      if (hits.length > 0 && !heapAddrInput.value) {
+        heapAddrInput.value = '0x' + hits[0].toString(16);
+      }
+      heapResultEl.textContent = `Scan(${heapSearchInput.value}): ${hits.length} hits${hits.length ? ` [ex: 0x${hits[0].toString(16)}]` : ''}`;
+      logDbg(heapResultEl.textContent, { force: true });
+    });
+
+    heapRefineBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const hits = scanHeapInt32(heapSearchInput.value, lastHeapHits);
+      if (hits.length > 0) {
+        heapAddrInput.value = '0x' + hits[0].toString(16);
+      }
+      heapResultEl.textContent = `Refinar(${heapSearchInput.value}): ${hits.length} hits${hits.length ? ` [0x${hits[0].toString(16)}]` : ''}`;
+      logDbg(heapResultEl.textContent, { force: true });
+    });
+
+    heapWriteBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const addrParsed = Number(heapAddrInput.value);
+      if (Number.isNaN(addrParsed)) return;
+      const ok = writeHeapInt32(addrParsed, heapNewValInput.value);
+      heapResultEl.textContent = ok
+        ? `Editado 0x${addrParsed.toString(16)} = ${Number(heapNewValInput.value) | 0}`
+        : 'Falha ao editar endereço HEAP32.';
     });
 
     inspectBtn.addEventListener('click', (e) => {
@@ -1146,7 +1824,14 @@
       muAutoCount = 0;
       ptrCount = 0;
       extraCallCount = 0;
+      editCount = 0;
       untrustedCount = 0;
+      if (window.__k7WsStats) {
+        window.__k7WsStats.txCount = 0;
+        window.__k7WsStats.rxCount = 0;
+        window.__k7WsStats.txBytes = 0;
+        window.__k7WsStats.rxBytes = 0;
+      }
       syncStatsUi();
     });
 
@@ -1158,6 +1843,10 @@
     });
 
     const onKeyDown = (e) => {
+      if (e.code === 'Escape' && guideModalOpen) {
+        setGuideModalOpen(false);
+        return;
+      }
       if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return;
 
       if (e.code === 'KeyX') {
@@ -1178,6 +1867,12 @@
       } else if (e.code === 'KeyR') {
         e.preventDefault();
         reloadMenu({ keepState: true });
+      } else if (e.code === 'KeyG') {
+        e.preventDefault();
+        setGuideModalOpen(!guideModalOpen);
+      } else if (e.code === 'KeyC') {
+        e.preventDefault();
+        setCharHudOpen(!charHudOpen);
       }
     };
 
@@ -1188,6 +1883,8 @@
       muAuto: setMuAuto,
       space: setAutoSpace,
       setPointerMode,
+      setAutoClick: setAutoClickMode,
+      setClockScale,
       grabCoords: grabCurrentPointer,
       setCoords: (x, y) => {
         xInput.value = String(x);
@@ -1197,7 +1894,12 @@
       callWasm: callWasmFn,
       callWasmStr: callWasmWithCString,
       postToGame,
-      ident: readMuIdentSafe,
+      charInfo: getCharacterInfo,
+      showCharHud: setCharHudOpen,
+      openGuide: () => setGuideModalOpen(true),
+      closeGuide: () => setGuideModalOpen(false),
+      scanHeap: scanHeapInt32,
+      writeHeap: writeHeapInt32,
       inspect: inspectGapsAndState,
       reload: (keepState = true) => reloadMenu({ keepState }),
       hide: () => setCollapsed(true),
@@ -1212,13 +1914,20 @@
         muAutoCount = 0;
         ptrCount = 0;
         extraCallCount = 0;
+        editCount = 0;
         untrustedCount = 0;
         syncStatsUi();
       },
       destroy: () => {
         isDestroying = true;
         setBoth(false);
+        setAutoClickMode('OFF');
+        setClockScale(1);
         stopPointerLoop();
+        if (charHudTimerId) {
+          clearInterval(charHudTimerId);
+          charHudTimerId = null;
+        }
         if (remountTimerId) {
           clearTimeout(remountTimerId);
           remountTimerId = null;
@@ -1234,11 +1943,14 @@
           window.removeEventListener(evName, onUntrustedProbe, true);
         });
         if (root.parentNode) root.parentNode.removeChild(root);
+        if (charHudEl.parentNode) charHudEl.parentNode.removeChild(charHudEl);
+        if (modalBackdrop.parentNode) modalBackdrop.parentNode.removeChild(modalBackdrop);
         delete window.__k7WamsCtrl;
       }
     };
     window.wamsBot = window.__k7WamsCtrl;
 
+    if (charHudOpen) setCharHudOpen(true);
     syncUi();
   };
 
