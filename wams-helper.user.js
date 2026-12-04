@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         7WAMS Menu Flutuante (MuAuto + Auto-Space)
 // @namespace    k7.wams.helper
-// @version      1.7
-// @description  Menu flutuante retrátil com Guia JSON via GitHub, HUD do personagem, auditoria de lacunas de edição e funções completas WASM/JS
+// @version      1.8
+// @description  Menu flutuante retrátil no topo com Guia JSON via GitHub, HUD do personagem, auditoria de lacunas de edição e funções completas WASM/JS
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
@@ -30,14 +30,14 @@
   // Fallback local caso wams-guide.json ainda não esteja publicado no GitHub
   const FALLBACK_GUIDE_JSON = {
     title: '7WAMS Control — Guia Operacional & Auditoria',
-    version: '1.7 (Fallback Local)',
+    version: '1.8 (Fallback Local)',
     updatedAt: '2026-12-03',
     notice: 'Publique wams-guide.json no repositório ksevendev para atualizar este modal remotamente sem editar o script.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
         items: [
-          { key: 'Alt + Shift + H', desc: 'Mostrar ou ocultar o menu lateral' },
+          { key: 'Alt + Shift + H', desc: 'Mostrar ou ocultar o menu superior' },
           { key: 'Alt + Shift + X', desc: 'Ativar/Desativar TUDO (MuAuto + Auto-Space)' },
           { key: 'Alt + Shift + A', desc: 'Ativar/Desativar apenas MuAuto' },
           { key: 'Alt + Shift + S', desc: 'Ativar/Desativar apenas Auto-Space' },
@@ -181,7 +181,7 @@
       const now = origPerfNow();
       if (!force && now - lastExtraLogAt < 120) return;
       lastExtraLogAt = now;
-      console.log(`[WAMS v1.7] ${msg}`);
+      console.log(`[WAMS v1.8] ${msg}`);
     };
 
     const getGameWindow = () => (frame && frame.contentWindow ? frame.contentWindow : window);
@@ -747,10 +747,9 @@
       const g = guideObj && typeof guideObj === 'object' ? guideObj : FALLBACK_GUIDE_JSON;
       const charInfo = getCharacterInfo();
 
-      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v1.7'})`;
+      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v1.8'})`;
       modalContent.innerHTML = '';
 
-      // Banner contextual adaptado com os dados atuais da página/personagem
       const ctxBanner = document.createElement('div');
       Object.assign(ctxBanner.style, {
         padding: '8px 10px',
@@ -877,45 +876,64 @@
       if (e.target === modalBackdrop) setGuideModalOpen(false);
     });
 
-    // --- Construção do Menu Flutuante Retrátil Direito ---
+    // --- Construção do Menu Flutuante Retrátil no TOPO ---
     const root = document.createElement('div');
     root.id = 'k7WamsDock';
     Object.assign(root.style, {
       position: 'fixed',
-      top: '16px',
-      right: '0',
+      top: '0',
+      left: '50%',
       zIndex: '2147483647',
       display: 'flex',
-      alignItems: 'stretch',
+      flexDirection: 'column',
+      alignItems: 'center',
       fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
       transition: 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
       userSelect: 'none'
     });
 
+    const panel = document.createElement('div');
+    Object.assign(panel.style, {
+      width: '286px',
+      maxHeight: '84vh',
+      overflowY: 'auto',
+      background: 'rgba(22, 27, 34, 0.96)',
+      backdropFilter: 'blur(8px)',
+      border: '1px solid rgba(255,255,255,0.18)',
+      borderTop: 'none',
+      borderRadius: '0 0 12px 12px',
+      padding: '12px',
+      color: '#e6edf3',
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '8px',
+      boxShadow: '0 10px 26px rgba(0,0,0,0.6)'
+    });
+
+    // Aba superior (Show / Hide) na borda inferior do painel no topo
     const tabBtn = document.createElement('button');
     tabBtn.type = 'button';
     tabBtn.title = 'Mostrar/Ocultar Menu (Alt + Shift + H)';
     Object.assign(tabBtn.style, {
-      width: '28px',
-      minHeight: '42px',
+      height: '26px',
+      minWidth: '112px',
       border: '1px solid rgba(255,255,255,0.18)',
-      borderRight: 'none',
-      borderRadius: '10px 0 0 10px',
+      borderTop: 'none',
+      borderRadius: '0 0 10px 10px',
       background: '#161b22',
       color: '#e6edf3',
       cursor: 'pointer',
       display: 'flex',
-      flexDirection: 'column',
+      flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',
-      gap: '4px',
-      padding: '6px 0',
-      fontSize: '12px',
+      gap: '6px',
+      padding: '0 12px',
+      fontSize: '11px',
       fontWeight: '700',
-      boxShadow: '-4px 4px 14px rgba(0,0,0,0.45)'
+      boxShadow: '0 4px 14px rgba(0,0,0,0.5)'
     });
 
-    const tabArrow = document.createElement('span');
     const tabDot = document.createElement('span');
     Object.assign(tabDot.style, {
       width: '7px',
@@ -924,24 +942,11 @@
       background: '#6e7681',
       transition: 'background 0.2s'
     });
-    tabBtn.append(tabArrow, tabDot);
-
-    const panel = document.createElement('div');
-    Object.assign(panel.style, {
-      width: '272px',
-      maxHeight: '90vh',
-      overflowY: 'auto',
-      background: 'rgba(22, 27, 34, 0.96)',
-      backdropFilter: 'blur(8px)',
-      border: '1px solid rgba(255,255,255,0.18)',
-      borderRight: 'none',
-      padding: '12px',
-      color: '#e6edf3',
-      display: 'flex',
-      flexDirection: 'column',
-      gap: '8px',
-      boxShadow: '-6px 8px 22px rgba(0,0,0,0.55)'
-    });
+    const tabLabel = document.createElement('span');
+    tabLabel.textContent = '7WAMS';
+    tabLabel.style.letterSpacing = '0.5px';
+    const tabArrow = document.createElement('span');
+    tabBtn.append(tabDot, tabLabel, tabArrow);
 
     const header = document.createElement('div');
     Object.assign(header.style, {
@@ -957,7 +962,7 @@
     });
 
     const headerTitle = document.createElement('span');
-    headerTitle.textContent = '7WAMS v1.7';
+    headerTitle.textContent = '7WAMS v1.8';
 
     const topBtnGroup = document.createElement('div');
     Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
@@ -1081,7 +1086,7 @@
       inp.value = String(val);
       inp.title = placeholder;
       Object.assign(inp.style, {
-        width: '74px',
+        width: '78px',
         padding: '3px 6px',
         borderRadius: '5px',
         border: '1px solid rgba(255,255,255,0.2)',
@@ -1122,7 +1127,7 @@
     intervalInput.step = '10';
     intervalInput.value = String(CONFIG.spaceIntervalMs);
     Object.assign(intervalInput.style, {
-      width: '74px',
+      width: '78px',
       padding: '3px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(255,255,255,0.2)',
@@ -1397,7 +1402,7 @@
     telemetryBox.append(statsText, controlsRight);
 
     const hint = document.createElement('div');
-    hint.textContent = 'Guia: Alt+Shift+G • Char: Alt+Shift+C • Pegar: Alt+Shift+P';
+    hint.textContent = 'Menu: Alt+Shift+H • Guia: Alt+Shift+G • Char: Alt+Shift+C';
     Object.assign(hint.style, {
       fontSize: '9.5px',
       color: '#6e7681',
@@ -1419,7 +1424,9 @@
       telemetryBox,
       hint
     );
-    root.append(tabBtn, panel);
+
+    // Painel acima e aba Show/Hide logo abaixo, centralizados no topo
+    root.append(panel, tabBtn);
     stage.appendChild(root);
 
     // --- Atualização de Estado e UI ---
@@ -1435,6 +1442,15 @@
       logBtn.textContent = logEnabled ? 'LOG:ON' : 'LOG:OFF';
       logBtn.style.background = logEnabled ? '#0e7490' : '#21262d';
       logBtn.style.borderColor = logEnabled ? '#22d3ee' : 'rgba(255,255,255,0.16)';
+    };
+
+    const syncTopCollapseOffset = () => {
+      if (collapsed) {
+        const panelHeight = panel.offsetHeight || 295;
+        root.style.transform = `translate(-50%, -${panelHeight}px)`;
+      } else {
+        root.style.transform = 'translate(-50%, 0)';
+      }
     };
 
     const syncUi = () => {
@@ -1468,8 +1484,8 @@
       charHudBtn.style.background = charHudOpen ? '#0f766e' : '#134e4a';
 
       tabDot.style.background = anyOn ? '#22d3ee' : '#6e7681';
-      tabArrow.textContent = collapsed ? '◀' : '▶';
-      root.style.transform = collapsed ? 'translateX(272px)' : 'translateX(0)';
+      tabArrow.textContent = collapsed ? '▼' : '▲';
+      syncTopCollapseOffset();
       syncLivePointerLabel();
       syncStatsUi();
     };
@@ -1602,6 +1618,11 @@
     if (frame) {
       frame.addEventListener('load', onFrameLoad);
     }
+
+    const onWindowResize = () => {
+      syncTopCollapseOffset();
+    };
+    window.addEventListener('resize', onWindowResize);
 
     // --- Eventos principais ---
     tabBtn.addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(!collapsed); });
@@ -1936,6 +1957,7 @@
         if (frame) {
           frame.removeEventListener('load', onFrameLoad);
         }
+        window.removeEventListener('resize', onWindowResize);
         window.removeEventListener('keydown', onKeyDown, true);
         window.removeEventListener('pointermove', onTrackPointer, true);
         window.removeEventListener('mousemove', onTrackPointer, true);
