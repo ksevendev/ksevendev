@@ -2,7 +2,7 @@
 // @name         7WAMS Menu Flutuante (MuAuto + Auto-Space)
 // @namespace    k7.wams.helper
 // @version      2.0
-// @description  Menu flutuante retrátil no topo com chat /info resiliente, histórico por setas ↑/↓, filtro de drops, Guia JSON e HUD
+// @description  Menu flutuante retrátil no topo com chat seguro via Enter/input, histórico por setas ↑/↓, filtro de drops, Guia JSON e HUD
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
@@ -48,9 +48,9 @@
 
   const FALLBACK_GUIDE_JSON = {
     title: '7WAMS Control — Guia Operacional & Log de Coleta',
-    version: '2.5 (Fallback Local)',
+    version: '2.6 (Fallback Local)',
     updatedAt: '2026-12-05',
-    notice: 'Chat com envio resiliente para /info e histórico rápido pelas setas ↑ e ↓.',
+    notice: 'Chat seguro via Enter/input sem chamada direta arriscada a _mu_chat, com histórico por setas ↑ e ↓.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
@@ -69,7 +69,7 @@
         heading: 'Chat & Macro por Setas',
         items: [
           { key: '↑ / ↓ no campo Chat', desc: 'Navega entre as últimas mensagens/comandos enviados (ex: /info).' },
-          { key: 'Enter no campo Chat', desc: 'Envia a mensagem atual e registra no histórico.' }
+          { key: 'Enter no campo Chat', desc: 'Envia a mensagem com segurança e grava no histórico.' }
         ]
       }
     ]
@@ -162,7 +162,6 @@
     let heapResultEl = null;
     let lastHeapHits = [];
 
-    // Histórico de mensagens/comandos de chat para navegação por ↑ e ↓
     const chatHistory = Array.isArray(preservedState?.chatHistory) && preservedState.chatHistory.length
       ? preservedState.chatHistory.slice()
       : ['/info'];
@@ -223,7 +222,7 @@
       const now = origPerfNow();
       if (!force && now - lastExtraLogAt < 120) return;
       lastExtraLogAt = now;
-      console.log(`[WAMS v2.5] ${msg}`);
+      console.log(`[WAMS v2.6] ${msg}`);
     };
 
     const getGameWindow = () => {
@@ -615,34 +614,65 @@
       chatHistoryIndex = chatHistory.length;
     };
 
+    // Envio seguro sem chamar _mu_chat diretamente (evita trap no WASM)
     const sendChatMessage = (rawText) => {
       const text = String(rawText || '').trim();
       if (!text) return;
       recordChatHistory(text);
 
-      const wasmRes = callWasmWithCString('_mu_chat', text);
-      if (wasmRes !== null) return wasmRes;
-
-      // Fallback para ambientes onde _mu_chat não está exportado no Module: envia via postMessage ou simula Enter + texto
-      postToGame({ type: 'mu-chat', text, msg: text });
       const target = getGameTarget();
       const gw = getGameWindow();
       const gdoc = getGameDoc();
       const enterOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+
+      extraCallCount++;
       try {
-        if (target && typeof target.dispatchEvent === 'function') {
-          target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+        if (target && typeof target.focus === 'function') {
+          try { target.focus(); } catch (e) {}
         }
-        if (gw && gw !== window && typeof gw.dispatchEvent === 'function') {
-          gw.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+
+        // Se já existe um input ativo no documento do jogo, preenche e envia Enter
+        const activeEl = gdoc && gdoc.activeElement;
+        if (activeEl && activeEl !== gdoc.body && ('value' in activeEl)) {
+          activeEl.value = text;
+          activeEl.dispatchEvent(new Event('input', { bubbles: true }));
+          activeEl.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+          activeEl.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
+        } else {
+          // Abre o chat com Enter, digita caracteres e confirma com Enter
+          if (target && typeof target.dispatchEvent === 'function') {
+            target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+            target.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
+          }
+          setTimeout(() => {
+            try {
+              for (let i = 0; i < text.length; i++) {
+                const ch = text[i];
+                const code = ch.charCodeAt(0);
+                const kOpts = { key: ch, keyCode: code, which: code, bubbles: true, cancelable: true };
+                if (target && typeof target.dispatchEvent === 'function') {
+                  target.dispatchEvent(new KeyboardEvent('keydown', kOpts));
+                  target.dispatchEvent(new KeyboardEvent('keypress', kOpts));
+                  target.dispatchEvent(new KeyboardEvent('keyup', kOpts));
+                }
+              }
+              if (target && typeof target.dispatchEvent === 'function') {
+                target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+                target.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
+              }
+            } catch (e) {}
+          }, 50);
         }
-        if (gdoc && gdoc.activeElement && ('value' in gdoc.activeElement)) {
-          gdoc.activeElement.value = text;
-          gdoc.activeElement.dispatchEvent(new Event('input', { bubbles: true }));
-          gdoc.activeElement.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
-        }
+
+        try {
+          if (gw && gw !== window) {
+            gw.postMessage({ type: 'mu-chat', text }, '*');
+          }
+        } catch (e) {}
       } catch (e) {}
-      logDbg(`Chat fallback disparado para "${text}"`, { force: true });
+
+      syncStatsUi();
+      logDbg(`Chat enviado com segurança: "${text}"`, { force: true });
       return true;
     };
 
@@ -1289,7 +1319,7 @@
       const g = guideObj && typeof guideObj === 'object' ? guideObj : FALLBACK_GUIDE_JSON;
       const charInfo = getCharacterInfo();
 
-      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v2.5'})`;
+      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v2.6'})`;
       modalContent.innerHTML = '';
 
       const ctxBanner = document.createElement('div');
@@ -1502,7 +1532,7 @@
     });
 
     const headerTitle = document.createElement('span');
-    headerTitle.textContent = '7WAMS v2.5';
+    headerTitle.textContent = '7WAMS v2.6';
 
     const topBtnGroup = document.createElement('div');
     Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
@@ -1961,10 +1991,9 @@
     const chatRow = document.createElement('div');
     Object.assign(chatRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const chatInput = makeParamInput('comando/msg (↑/↓ histórico, Enter envia)', '/info');
-    const chatSendBtn = makeSmallBtn('Chat', 'Envia comando ou mensagem de chat', '#0e7490');
+    const chatSendBtn = makeSmallBtn('Chat', 'Envia comando ou mensagem de chat com segurança', '#0e7490');
     chatRow.append(chatInput, chatSendBtn);
 
-    // Navegação por setas ↑ e ↓ no campo de chat + Enter para enviar
     chatInput.addEventListener('keydown', (e) => {
       e.stopPropagation();
       if (e.key === 'ArrowUp') {
@@ -2332,7 +2361,11 @@
     };
 
     const domObserver = new MutationObserver(() => {
-      if (!isDestroying && !document.getElementById('k7WamsDock')) {
+      if (isDestroying) return;
+      if (document.body && document.body.innerText && document.body.innerText.includes('The game stopped unexpectedly')) {
+        logDbg('Detectado overlay: The game stopped unexpectedly.', { force: true });
+      }
+      if (!document.getElementById('k7WamsDock')) {
         scheduleAutoRemount();
       }
     });
