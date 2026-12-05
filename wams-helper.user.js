@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         7WAMS Menu Flutuante (MuAuto + Auto-Space)
 // @namespace    k7.wams.helper
-// @version      1.8
-// @description  Menu flutuante retrátil no topo com Guia JSON via GitHub, HUD do personagem, auditoria de lacunas de edição e funções completas WASM/JS
+// @version      2.0
+// @description  Menu flutuante retrátil no topo com chat /info resiliente, histórico por setas ↑/↓, filtro de drops, Guia JSON e HUD
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
@@ -15,6 +15,15 @@
     guideJsonUrl: 'https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-guide.json',
     spaceIntervalMs: 180,
     spaceHoldMs: 45,
+    spaceProfile: 'ZEN_ONLY', // 'ZEN_ONLY' | 'JEWELS_BOX' | 'CUSTOM_TYPES' | 'CALM_ZEN' | 'STANDARD' | 'FAST_DROP' | 'BURST'
+    strictFilterMode: false,
+    customTypesCsv: '463',
+    dropWindowMs: 3500,
+    maxCollectDistance: 12,
+    burstPulses: 6,
+    burstGapMs: 90,
+    burstCooldownMs: 900,
+    maxSafeSpacePps: 20,
     pointerPulseMs: 250,
     autoClickIntervalMs: 150,
     charHudRefreshMs: 1200,
@@ -22,17 +31,26 @@
     startLogEnabled: false,
     startExtrasOpen: false,
     startCharHudOpen: false,
-    pointerMode: 'OFF', // 'OFF' | 'KEEP' | 'FIXED'
+    pointerMode: 'OFF',
     fixedX: 640,
     fixedY: 360
   };
 
-  // Fallback local caso wams-guide.json ainda não esteja publicado no GitHub
+  const SPACE_PROFILES = {
+    ZEN_ONLY: { label: 'Simples - Só para Zen (463)', intervalMs: 160, holdMs: 40, filterTypes: [463] },
+    JEWELS_BOX: { label: 'Zen + Joias/Box', intervalMs: 130, holdMs: 40, filterTypes: [463, 461, 462, 464, 465, 466, 459, 458] },
+    CUSTOM_TYPES: { label: 'Custom Types', intervalMs: 140, holdMs: 40, filterTypes: 'CUSTOM' },
+    CALM_ZEN: { label: 'Calmo', intervalMs: 320, holdMs: 55, filterTypes: null },
+    STANDARD: { label: 'Padrão', intervalMs: 180, holdMs: 45, filterTypes: null },
+    FAST_DROP: { label: 'Rápido', intervalMs: 95, holdMs: 35, filterTypes: null },
+    BURST: { label: 'Rajada', intervalMs: 180, holdMs: 40, filterTypes: null }
+  };
+
   const FALLBACK_GUIDE_JSON = {
-    title: '7WAMS Control — Guia Operacional & Auditoria',
-    version: '1.8 (Fallback Local)',
-    updatedAt: '2026-12-03',
-    notice: 'Publique wams-guide.json no repositório ksevendev para atualizar este modal remotamente sem editar o script.',
+    title: '7WAMS Control — Guia Operacional & Log de Coleta',
+    version: '2.5 (Fallback Local)',
+    updatedAt: '2026-12-05',
+    notice: 'Chat com envio resiliente para /info e histórico rápido pelas setas ↑ e ↓.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
@@ -48,25 +66,15 @@
         ]
       },
       {
-        heading: 'Modos de Ponteiro & WASM',
+        heading: 'Chat & Macro por Setas',
         items: [
-          { key: 'Ponteiro: MANTER', desc: 'Fixa o ponteiro onde estava no instante em que MuAuto ligou.' },
-          { key: 'Ponteiro: FIXO', desc: 'Envia eventos de ponteiro continuamente para (X, Y) configurado.' },
-          { key: 'Cur 640x480', desc: 'Converte X,Y da tela para escala interna 640x480 e chama _mu_cursor.' }
-        ]
-      },
-      {
-        heading: 'Lacunas de Edição & Auditoria Servidor',
-        items: [
-          { key: 'Storage / HWID', desc: 'Permite editar mu97k-hwid e chaves locais para validar vínculo de sessão.' },
-          { key: 'Heap Scan / Edit', desc: 'Busca valores Int32 na memória linear WASM (HEAP32) para testar proteção autoritativa.' },
-          { key: 'Clock & AutoClick', desc: 'Testa detecção de Speed Hack e rate-limit de pacotes no servidor.' }
+          { key: '↑ / ↓ no campo Chat', desc: 'Navega entre as últimas mensagens/comandos enviados (ex: /info).' },
+          { key: 'Enter no campo Chat', desc: 'Envia a mensagem atual e registra no histórico.' }
         ]
       }
     ]
   };
 
-  // --- Hook único de WebSocket para telemetria passiva de pacotes (TX/RX/PPS) ---
   if (!window.__k7WsHooked && typeof window.WebSocket === 'function') {
     window.__k7WsHooked = true;
     window.__k7WsStats = { sockets: 0, txCount: 0, rxCount: 0, txBytes: 0, rxBytes: 0, lastTxAt: 0, ppsWindow: [] };
@@ -105,6 +113,11 @@
       ...(preservedState
         ? {
             spaceIntervalMs: preservedState.spaceIntervalMs,
+            spaceProfile: preservedState.spaceProfile,
+            strictFilterMode: preservedState.strictFilterMode,
+            customTypesCsv: preservedState.customTypesCsv,
+            maxSafeSpacePps: preservedState.maxSafeSpacePps,
+            maxCollectDistance: preservedState.maxCollectDistance,
             startCollapsed: preservedState.collapsed,
             startLogEnabled: preservedState.logEnabled,
             startExtrasOpen: preservedState.extrasOpen,
@@ -121,7 +134,12 @@
 
     let muAutoOn = false;
     let spaceOn = false;
-    let autoClickMode = 'OFF'; // 'OFF' | 'L' | 'R'
+    let spaceProfile = SPACE_PROFILES[CONFIG.spaceProfile] ? CONFIG.spaceProfile : 'ZEN_ONLY';
+    let strictFilterMode = !!CONFIG.strictFilterMode;
+    let customTypesCsv = String(CONFIG.customTypesCsv || '463');
+    let maxSafeSpacePps = Math.max(0, Number(CONFIG.maxSafeSpacePps) || 20);
+    let maxCollectDistance = Math.max(1, Number(CONFIG.maxCollectDistance) || 12);
+    let autoClickMode = 'OFF';
     let clockScale = 1;
     let collapsed = CONFIG.startCollapsed;
     let logEnabled = CONFIG.startLogEnabled;
@@ -130,7 +148,7 @@
     let guideModalOpen = false;
     let cachedGuideData = null;
 
-    let pointerMode = CONFIG.pointerMode; // 'OFF' | 'KEEP' | 'FIXED'
+    let pointerMode = CONFIG.pointerMode;
     let fixedX = CONFIG.fixedX;
     let fixedY = CONFIG.fixedY;
     let anchoredX = null;
@@ -138,18 +156,30 @@
     let lastPointerX = preservedState?.lastPointerX ?? null;
     let lastPointerY = preservedState?.lastPointerY ?? null;
     let liveLabelEl = null;
+    let dropStatusEl = null;
     let gapReportEl = null;
+    let lootLogEl = null;
     let heapResultEl = null;
     let lastHeapHits = [];
 
+    // Histórico de mensagens/comandos de chat para navegação por ↑ e ↓
+    const chatHistory = Array.isArray(preservedState?.chatHistory) && preservedState.chatHistory.length
+      ? preservedState.chatHistory.slice()
+      : ['/info'];
+    let chatHistoryIndex = chatHistory.length;
+
     let spaceTimerId = null;
+    let burstStepTimerId = null;
     let pointerTimerId = null;
     let clickTimerId = null;
     let charHudTimerId = null;
+    let muAutoRetryTimerId = null;
     let remountTimerId = null;
     let isDestroying = false;
 
     let spaceCount = preservedState?.spaceCount ?? 0;
+    let spaceSkippedFilter = 0;
+    let spaceThrottledCount = 0;
     let muAutoCount = preservedState?.muAutoCount ?? 0;
     let ptrCount = preservedState?.ptrCount ?? 0;
     let extraCallCount = preservedState?.extraCallCount ?? 0;
@@ -157,8 +187,20 @@
     let untrustedCount = 0;
     let lastUntrustedLogAt = 0;
     let lastExtraLogAt = 0;
+    const spaceSentWindow = [];
 
-    // Hook reversível de speed-clock (performance.now)
+    const seenDropTypes = new Map();
+    const blockedDropTypes = new Set(preservedState?.blockedDropTypes || []);
+    const groundItemsByKey = new Map();
+    const collectedHistory = [];
+    let playerPos = null;
+    let lastDropSeen = null;
+    let allowedDropWindowUntil = 0;
+    let lastMatchedDropInfo = 'nenhum ainda';
+    let lastSlotSeen = 'n/d';
+    let failGetItemStreak = 0;
+    let invFullCooldownUntil = 0;
+
     const origPerfNow = performance.now.bind(performance);
     let clockBaseReal = origPerfNow();
     let clockBaseVirtual = clockBaseReal;
@@ -181,16 +223,220 @@
       const now = origPerfNow();
       if (!force && now - lastExtraLogAt < 120) return;
       lastExtraLogAt = now;
-      console.log(`[WAMS v1.8] ${msg}`);
+      console.log(`[WAMS v2.5] ${msg}`);
     };
 
-    const getGameWindow = () => (frame && frame.contentWindow ? frame.contentWindow : window);
-    const getGameDoc = () => (frame && frame.contentDocument ? frame.contentDocument : document);
+    const getGameWindow = () => {
+      if (frame && frame.contentWindow) return frame.contentWindow;
+      const ifr = document.querySelector('iframe');
+      if (ifr && ifr.contentWindow) return ifr.contentWindow;
+      return window;
+    };
+
+    const getGameDoc = () => {
+      if (frame && frame.contentDocument) return frame.contentDocument;
+      const ifr = document.querySelector('iframe');
+      if (ifr && ifr.contentDocument) return ifr.contentDocument;
+      return document;
+    };
+
     const getModule = () => {
       const gw = getGameWindow();
       if (gw && gw.Module) return gw.Module;
       if (typeof Module !== 'undefined') return Module;
       return null;
+    };
+
+    const getAllowedTypesSet = () => {
+      const prof = SPACE_PROFILES[spaceProfile] || SPACE_PROFILES.ZEN_ONLY;
+      if (prof.filterTypes === null) return null;
+      if (prof.filterTypes === 'CUSTOM') {
+        const nums = customTypesCsv
+          .split(/[^0-9]+/)
+          .map((s) => Number(s))
+          .filter((n) => Number.isFinite(n) && n > 0);
+        return new Set(nums);
+      }
+      return new Set(prof.filterTypes);
+    };
+
+    const isTypeAllowedNow = (typeNum) => {
+      const t = Number(typeNum);
+      if (!Number.isFinite(t)) return false;
+      if (blockedDropTypes.has(t)) return false;
+      const allowed = getAllowedTypesSet();
+      if (allowed === null) return true;
+      return allowed.has(t);
+    };
+
+    const computeDistance = (ix, iy) => {
+      if (!playerPos || typeof ix !== 'number' || typeof iy !== 'number') return null;
+      const dx = ix - playerPos.x;
+      const dy = iy - playerPos.y;
+      return Number(Math.hypot(dx, dy).toFixed(1));
+    };
+
+    const renderCollectedLog = () => {
+      if (!lootLogEl) return;
+      if (!collectedHistory.length) {
+        lootLogEl.textContent = 'Nenhum item/coleta registrado ainda.';
+        return;
+      }
+      lootLogEl.textContent = collectedHistory
+        .slice(-12)
+        .reverse()
+        .map((e) =>
+          `[${e.time}] ${e.kind} type=${e.type} key=${e.key} pos=${e.pos} dist=${e.dist} age=${e.ageMs}ms slot=${e.slot} val=${e.val} lvl=${e.lvl} opt=${e.opt}`
+        )
+        .join('\n');
+    };
+
+    const pushCollectedRecord = (itemObj, slotHex, extraMeta = {}) => {
+      const nowMs = origPerfNow();
+      const d = new Date();
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      const ss = String(d.getSeconds()).padStart(2, '0');
+      const timeStr = `${hh}:${mm}:${ss}`;
+
+      const typeNum = itemObj ? itemObj.type : (extraMeta.type ?? '?');
+      const keyNum = itemObj ? itemObj.key : (extraMeta.key ?? '?');
+      const posStr = itemObj ? `(${itemObj.pos})` : (extraMeta.pos || '(?,?)');
+      const distVal = itemObj && typeof itemObj.x === 'number' && typeof itemObj.y === 'number'
+        ? (computeDistance(itemObj.x, itemObj.y) ?? 'n/d')
+        : 'n/d';
+      const ageMs = itemObj && typeof itemObj.ts === 'number' ? Math.max(0, Math.round(nowMs - itemObj.ts)) : 0;
+
+      const isZen = Number(typeNum) === 463;
+      const kindStr = isZen ? 'ZEN' : (slotHex === 'ff' || slotHex === 'fe' ? 'FALHA/CHEIO' : 'ITEM');
+
+      const record = {
+        time: timeStr,
+        kind: kindStr,
+        type: typeNum,
+        key: keyNum,
+        pos: posStr,
+        dist: distVal === 'n/d' ? 'n/d' : `${distVal}t`,
+        ageMs,
+        slot: slotHex ? `0x${slotHex}` : 'n/d',
+        val: isZen ? (extraMeta.val || 'Zen(463)') : (extraMeta.val || 'n/d'),
+        lvl: extraMeta.lvl || '+0',
+        opt: extraMeta.opt || 'n/d'
+      };
+
+      collectedHistory.push(record);
+      if (collectedHistory.length > 80) collectedHistory.shift();
+      renderCollectedLog();
+    };
+
+    const parseNetLine = (line) => {
+      if (typeof line !== 'string' || !line.includes('NET:')) return;
+
+      const pm = /(?:player|my|char)\s+pos=\((\d+),(\d+)\)/i.exec(line);
+      if (pm) {
+        playerPos = { x: Number(pm[1]), y: Number(pm[2]) };
+      }
+
+      if (line.includes('0x20 item[')) {
+        const m = /key=(\d+)\s+type=(\d+)\s+mine=(\d+)\s+pos=\((\d+),(\d+)\)/.exec(line);
+        if (m) {
+          const key = Number(m[1]);
+          const type = Number(m[2]);
+          const mine = Number(m[3]);
+          const x = Number(m[4]);
+          const y = Number(m[5]);
+          const pos = `${x},${y}`;
+
+          seenDropTypes.set(type, (seenDropTypes.get(type) || 0) + 1);
+          const itemEntry = { key, type, mine, x, y, pos, ts: origPerfNow() };
+          groundItemsByKey.set(key, itemEntry);
+          lastDropSeen = itemEntry;
+
+          if (groundItemsByKey.size > 120) {
+            const firstKey = groundItemsByKey.keys().next().value;
+            groundItemsByKey.delete(firstKey);
+          }
+
+          const dist = computeDistance(x, y);
+          const distOk = dist === null || dist <= maxCollectDistance;
+          const allowedNow = isTypeAllowedNow(type) && distOk;
+
+          if (allowedNow) {
+            allowedDropWindowUntil = origPerfNow() + CONFIG.dropWindowMs;
+            lastMatchedDropInfo = `type=${type} key=${key} pos=(${pos})`;
+            if (dropStatusEl) dropStatusEl.textContent = `Drop alvo: ${lastMatchedDropInfo}`;
+            if (spaceOn && !isDestroying) {
+              setTimeout(() => emitSingleSpaceKey(CONFIG.spaceHoldMs, true), 30);
+            }
+          } else if (dropStatusEl) {
+            dropStatusEl.textContent = blockedDropTypes.has(type)
+              ? `Bloqueado type=${type} (sessão)`
+              : `Ignorado type=${type} (filtro ativo)`;
+          }
+        }
+        return;
+      }
+
+      if (line.includes('0x22 GetItem')) {
+        const sm = /slot=0x([0-9a-fA-F]+)/.exec(line);
+        const slotHex = sm ? sm[1].toLowerCase() : '';
+        lastSlotSeen = slotHex ? `0x${slotHex}` : 'n/d';
+
+        const candidateItem = lastDropSeen && (origPerfNow() - lastDropSeen.ts <= 5000)
+          ? lastDropSeen
+          : null;
+
+        pushCollectedRecord(candidateItem, slotHex, {
+          type: candidateItem ? candidateItem.type : 'n/d',
+          key: candidateItem ? candidateItem.key : 'n/d',
+          pos: candidateItem ? `(${candidateItem.pos})` : '(n/d)'
+        });
+
+        if (slotHex === 'ff' || slotHex === 'fe') {
+          failGetItemStreak++;
+          if (failGetItemStreak >= 6) {
+            invFullCooldownUntil = origPerfNow() + 2000;
+            logDbg('Pausa anti-inventário cheio (2s): GetItem 0xff/0xfe repetido.');
+          }
+        } else {
+          failGetItemStreak = 0;
+          invFullCooldownUntil = 0;
+        }
+      }
+    };
+
+    const installNetConsoleHook = () => {
+      const gw = getGameWindow();
+      if (!gw || !gw.console || gw.console.__k7NetHooked) return;
+      const origLog = gw.console.log.bind(gw.console);
+      gw.console.log = function (...args) {
+        try {
+          if (args.length > 0 && typeof args[0] === 'string' && args[0].includes('NET:')) {
+            parseNetLine(args[0]);
+          }
+        } catch (e) {}
+        return origLog(...args);
+      };
+      gw.console.__k7NetHooked = true;
+    };
+    installNetConsoleHook();
+
+    const getCurrentTotalPps = () => {
+      const wsSt = window.__k7WsStats;
+      if (!wsSt || !Array.isArray(wsSt.ppsWindow)) return 0;
+      const now = origPerfNow();
+      while (wsSt.ppsWindow.length && now - wsSt.ppsWindow[0] > 1000) {
+        wsSt.ppsWindow.shift();
+      }
+      return wsSt.ppsWindow.length;
+    };
+
+    const getCurrentSpacePps = () => {
+      const now = origPerfNow();
+      while (spaceSentWindow.length && now - spaceSentWindow[0] > 1000) {
+        spaceSentWindow.shift();
+      }
+      return spaceSentWindow.length;
     };
 
     const syncLivePointerLabel = () => {
@@ -284,7 +530,9 @@
 
     const callWasmFn = (fnName, ...args) => {
       const mod = getModule();
-      const fn = mod && typeof mod[fnName] === 'function' ? mod[fnName] : null;
+      const gw = getGameWindow();
+      const fn = (mod && typeof mod[fnName] === 'function' ? mod[fnName] : null) ||
+        (gw && typeof gw[fnName] === 'function' ? gw[fnName] : null);
       if (!fn) {
         logDbg(`Função ${fnName} indisponível no Module atual.`, { force: true });
         return null;
@@ -305,15 +553,37 @@
     const callWasmWithCString = (fnName, strVal) => {
       const mod = getModule();
       const gw = getGameWindow();
-      const fn = mod && typeof mod[fnName] === 'function' ? mod[fnName] : null;
-      const mallocFn = typeof _malloc === 'function' ? _malloc : (gw && typeof gw._malloc === 'function' ? gw._malloc : null);
-      const freeFn = typeof _free === 'function' ? _free : (gw && typeof gw._free === 'function' ? gw._free : null);
-      const heapU8 = (gw && gw.HEAPU8) || (typeof HEAPU8 !== 'undefined' ? HEAPU8 : (mod && mod.HEAPU8));
+      const fn = (mod && typeof mod[fnName] === 'function' ? mod[fnName] : null) ||
+        (gw && typeof gw[fnName] === 'function' ? gw[fnName] : null);
+      const stringToNewUtf8 = (mod && typeof mod.stringToNewUTF8 === 'function' ? mod.stringToNewUTF8 : null) ||
+        (gw && typeof gw.stringToNewUTF8 === 'function' ? gw.stringToNewUTF8 : null) ||
+        (typeof stringToNewUTF8 === 'function' ? stringToNewUTF8 : null);
+      const mallocFn = (mod && typeof mod._malloc === 'function' ? mod._malloc : null) ||
+        (gw && typeof gw._malloc === 'function' ? gw._malloc : null) ||
+        (typeof _malloc === 'function' ? _malloc : null);
+      const freeFn = (mod && typeof mod._free === 'function' ? mod._free : null) ||
+        (gw && typeof gw._free === 'function' ? gw._free : null) ||
+        (typeof _free === 'function' ? _free : null);
+      const heapU8 = (mod && mod.HEAPU8) || (gw && gw.HEAPU8) || (typeof HEAPU8 !== 'undefined' ? HEAPU8 : null);
 
       if (!fn) {
         logDbg(`Função ${fnName} indisponível.`, { force: true });
         return null;
       }
+
+      if (stringToNewUtf8) {
+        extraCallCount++;
+        const ptr = stringToNewUtf8(String(strVal || ''));
+        try {
+          const res = fn(ptr);
+          logDbg(`${fnName}("${strVal}") -> ${res}`, { force: true });
+          syncStatsUi();
+          return res;
+        } finally {
+          if (freeFn && ptr) freeFn(ptr);
+        }
+      }
+
       if (!mallocFn || !freeFn || !heapU8) {
         return callWasmFn(fnName, 0);
       }
@@ -335,7 +605,47 @@
       }
     };
 
-    // --- Leitura estruturada dos dados do personagem (_mu_ident + Module) ---
+    const recordChatHistory = (msg) => {
+      const clean = String(msg || '').trim();
+      if (!clean) return;
+      if (chatHistory[chatHistory.length - 1] !== clean) {
+        chatHistory.push(clean);
+        if (chatHistory.length > 50) chatHistory.shift();
+      }
+      chatHistoryIndex = chatHistory.length;
+    };
+
+    const sendChatMessage = (rawText) => {
+      const text = String(rawText || '').trim();
+      if (!text) return;
+      recordChatHistory(text);
+
+      const wasmRes = callWasmWithCString('_mu_chat', text);
+      if (wasmRes !== null) return wasmRes;
+
+      // Fallback para ambientes onde _mu_chat não está exportado no Module: envia via postMessage ou simula Enter + texto
+      postToGame({ type: 'mu-chat', text, msg: text });
+      const target = getGameTarget();
+      const gw = getGameWindow();
+      const gdoc = getGameDoc();
+      const enterOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true };
+      try {
+        if (target && typeof target.dispatchEvent === 'function') {
+          target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+        }
+        if (gw && gw !== window && typeof gw.dispatchEvent === 'function') {
+          gw.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+        }
+        if (gdoc && gdoc.activeElement && ('value' in gdoc.activeElement)) {
+          gdoc.activeElement.value = text;
+          gdoc.activeElement.dispatchEvent(new Event('input', { bubbles: true }));
+          gdoc.activeElement.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
+        }
+      } catch (e) {}
+      logDbg(`Chat fallback disparado para "${text}"`, { force: true });
+      return true;
+    };
+
     const getCharacterInfo = () => {
       const mod = getModule();
       const gw = getGameWindow();
@@ -368,9 +678,8 @@
       let hwid = '';
       try { hwid = localStorage.getItem('mu97k-hwid') || ''; } catch (e) {}
 
-      const wsSt = window.__k7WsStats || { txCount: 0, rxCount: 0, ppsWindow: [] };
-      const now = origPerfNow();
-      const pps = wsSt.ppsWindow ? wsSt.ppsWindow.filter((t) => now - t <= 1000).length : 0;
+      const wsSt = window.__k7WsStats || { txCount: 0, rxCount: 0 };
+      const pps = getCurrentTotalPps();
 
       return {
         raw,
@@ -382,7 +691,7 @@
         rx: wsSt.rxCount || 0,
         pps,
         clockScale,
-        runtime: gw.muRuntime ? 1 : 0
+        runtime: (gw && gw.muRuntime) || (typeof window.muRuntime !== 'undefined' && window.muRuntime) ? 1 : 0
       };
     };
 
@@ -399,14 +708,23 @@
     };
 
     const postToGame = (payload) => {
+      const targets = new Set();
       const gw = getGameWindow();
-      gw.postMessage(payload, location.origin);
+      if (gw) targets.add(gw);
+      if (window.parent && window.parent !== window) targets.add(window.parent);
+      targets.add(window);
+
+      targets.forEach((win) => {
+        try {
+          win.postMessage(payload, '*');
+        } catch (e) {}
+      });
+
       extraCallCount++;
       logDbg(`postMessage ${JSON.stringify(payload)}`, { force: true });
       syncStatsUi();
     };
 
-    // --- Scanner e Editor de Heap WASM (Int32) para testar lacunas de edição ---
     const getHeap32View = () => {
       const gw = getGameWindow();
       const mod = getModule();
@@ -466,34 +784,150 @@
       const mlObj = gw.MainLoop || (typeof MainLoop !== 'undefined' ? MainLoop : null);
       const mlInfo = mlObj ? `mode:${mlObj.timingMode} frame:${mlObj.currentFrameNumber}` : 'n/a';
 
+      const topTypes = Array.from(seenDropTypes.entries())
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 8)
+        .map(([t, c]) => `${t}(${c}x)`)
+        .join(', ');
+
+      const blockedList = Array.from(blockedDropTypes).join(', ') || 'nenhum';
+
       const summary = [
         `char:"${info.char || '-'}" acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
         `rt:${info.runtime} autoWasm:${info.autoWasm ?? 'n/a'} sceneFlag:${info.sceneFlag ?? 'n/a'} clock:${clockScale}x`,
-        `brMouse:${brMouse} lock:${ptrLock} | ${mlInfo}`,
-        `WS: TX=${info.tx} RX=${info.rx} PPS=${info.pps}`,
+        `perfil:${spaceProfile} modo:${strictFilterMode ? 'ESTRITO' : 'LIVRE'} spacePPS:${getCurrentSpacePps()}/${maxSafeSpacePps} (flt:${spaceSkippedFilter})`,
+        `drops (0x20): ${topTypes || 'nenhum'}`,
+        `bloqueados: ${blockedList}`,
+        `ultimo alvo: ${lastMatchedDropInfo} | slot:${lastSlotSeen}`,
+        `WS: TX=${info.tx} RX=${info.rx} PPS_total=${info.pps}`,
         `hwid: ${info.hwid || '(vazio)'}`,
-        `canvas:${rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : 'n/a'} (base 640x480)`,
-        `lacunas EDIT: localStorage(hwid) | HEAP32/HEAPU8 linear aberto | Browser.mouseX/Y | postMessage sem source`
+        `canvas:${rect ? `${Math.round(rect.width)}x${Math.round(rect.height)}` : 'n/a'} | brMouse:${brMouse} lock:${ptrLock} | ${mlInfo}`
       ].join('\n');
 
       if (gapReportEl) {
         gapReportEl.textContent = summary;
       }
+      renderCollectedLog();
       logDbg(`Inspect:\n${summary}`, { force: true });
       return info;
     };
 
-    // --- Lógica principal de comunicação e teclas ---
-    const sendMuAuto = (on) => {
+    const dispatchMuAutoNow = (on) => {
       const val = on ? 1 : 0;
-      const win = getGameWindow();
-      win.postMessage({ type: 'mu-auto', on: val }, location.origin);
+      const targets = new Set();
+      const gw = getGameWindow();
+      if (gw) targets.add(gw);
+      if (window.parent && window.parent !== window) targets.add(window.parent);
+      targets.add(window);
+
+      targets.forEach((win) => {
+        try {
+          win.muAutoWant = val;
+          win.postMessage({ type: 'mu-auto', on: val }, '*');
+        } catch (e) {}
+      });
+
+      const mod = getModule();
+      if (mod && typeof mod._mu_auto_attack === 'function') {
+        try {
+          mod._mu_auto_attack(val);
+        } catch (e) {}
+      }
+
       muAutoCount++;
-      logDbg(`postMessage mu-auto=${val} (total=${muAutoCount})`, { force: true });
+      logDbg(`MuAuto dispatch on=${val} (total=${muAutoCount})`, { force: true });
+      syncStatsUi();
     };
 
-    const pressSpaceOnce = () => {
+    const stopMuAutoRetry = () => {
+      if (muAutoRetryTimerId) {
+        clearInterval(muAutoRetryTimerId);
+        muAutoRetryTimerId = null;
+      }
+    };
+
+    const setMuAuto = (on) => {
+      muAutoOn = !!on;
+      stopMuAutoRetry();
+
+      if (muAutoOn) {
+        if (pointerMode === 'KEEP') {
+          anchoredX = lastPointerX ?? fixedX;
+          anchoredY = lastPointerY ?? fixedY;
+        }
+        dispatchMuAutoNow(true);
+        syncPointerLoop();
+        applyPointerPolicy(true);
+
+        let attempts = 0;
+        muAutoRetryTimerId = setInterval(() => {
+          attempts++;
+          if (!muAutoOn || isDestroying || attempts >= 8) {
+            stopMuAutoRetry();
+            return;
+          }
+          const mod = getModule();
+          const currentWasm = mod && typeof mod._mu_auto_attack_get === 'function' ? mod._mu_auto_attack_get() : null;
+          if (currentWasm === 1) {
+            stopMuAutoRetry();
+            refreshCharHud();
+            return;
+          }
+          dispatchMuAutoNow(true);
+        }, 500);
+      } else {
+        stopPointerLoop();
+        anchoredX = null;
+        anchoredY = null;
+        dispatchMuAutoNow(false);
+      }
+      refreshCharHud();
+      syncUi();
+    };
+
+    const emitSingleSpaceKey = (holdMs = CONFIG.spaceHoldMs, bypassFilterOnce = false) => {
+      installNetConsoleHook();
+      const now = origPerfNow();
+
+      if (!bypassFilterOnce && now < invFullCooldownUntil) {
+        spaceSkippedFilter++;
+        return;
+      }
+
+      if (!bypassFilterOnce && lastDropSeen && blockedDropTypes.has(lastDropSeen.type)) {
+        spaceSkippedFilter++;
+        return;
+      }
+
+      const allowedSet = getAllowedTypesSet();
+      if (strictFilterMode && allowedSet !== null && !bypassFilterOnce) {
+        if (now > allowedDropWindowUntil) {
+          spaceSkippedFilter++;
+          return;
+        }
+        if (lastDropSeen && !allowedSet.has(lastDropSeen.type)) {
+          spaceSkippedFilter++;
+          return;
+        }
+        if (lastDropSeen) {
+          const d = computeDistance(lastDropSeen.x, lastDropSeen.y);
+          if (d !== null && d > maxCollectDistance) {
+            spaceSkippedFilter++;
+            return;
+          }
+        }
+      }
+
+      const spPps = getCurrentSpacePps();
+      if (!bypassFilterOnce && maxSafeSpacePps > 0 && spPps >= maxSafeSpacePps) {
+        spaceThrottledCount++;
+        return;
+      }
+
+      const gw = getGameWindow();
+      const gdoc = getGameDoc();
       const target = getGameTarget();
+      const mod = getModule();
       const opts = {
         key: ' ',
         code: 'Space',
@@ -503,14 +937,119 @@
         cancelable: true
       };
 
-      target.dispatchEvent(new KeyboardEvent('keydown', opts));
-      setTimeout(() => {
-        target.dispatchEvent(new KeyboardEvent('keyup', opts));
-      }, CONFIG.spaceHoldMs);
+      spaceSentWindow.push(now);
+      try {
+        if (target && typeof target.dispatchEvent === 'function') {
+          target.dispatchEvent(new KeyboardEvent('keydown', opts));
+        }
+        if (gdoc && gdoc !== document && gdoc.body && gdoc.body !== target) {
+          gdoc.body.dispatchEvent(new KeyboardEvent('keydown', opts));
+        }
+        if (gw && gw !== window) {
+          gw.dispatchEvent(new KeyboardEvent('keydown', opts));
+        }
+        if (mod && typeof mod._mu_key === 'function') {
+          try { mod._mu_key(1, 32, 32); } catch (e) {}
+        }
+
+        setTimeout(() => {
+          try {
+            if (target && typeof target.dispatchEvent === 'function') {
+              target.dispatchEvent(new KeyboardEvent('keyup', opts));
+            }
+            if (gdoc && gdoc !== document && gdoc.body && gdoc.body !== target) {
+              gdoc.body.dispatchEvent(new KeyboardEvent('keyup', opts));
+            }
+            if (gw && gw !== window) {
+              gw.dispatchEvent(new KeyboardEvent('keyup', opts));
+            }
+            if (mod && typeof mod._mu_key === 'function') {
+              try { mod._mu_key(0, 32, 0); } catch (e) {}
+            }
+          } catch (e) {}
+        }, holdMs);
+      } catch (e) {}
 
       spaceCount++;
+      syncStatsUi();
       if (logEnabled && (spaceCount <= 10 || spaceCount % 25 === 0)) {
-        logDbg(`Space disparado #${spaceCount}`, { force: true });
+        logDbg(`Space disparado #${spaceCount} [${spaceProfile}/${strictFilterMode ? 'ESTRITO' : 'LIVRE'}]`, { force: true });
+      }
+    };
+
+    const stopSpaceTimers = () => {
+      if (spaceTimerId) {
+        clearInterval(spaceTimerId);
+        spaceTimerId = null;
+      }
+      if (burstStepTimerId) {
+        clearInterval(burstStepTimerId);
+        burstStepTimerId = null;
+      }
+    };
+
+    const runBurstWindow = () => {
+      if (!spaceOn || isDestroying) return;
+      if (burstStepTimerId) {
+        clearInterval(burstStepTimerId);
+        burstStepTimerId = null;
+      }
+      const prof = SPACE_PROFILES[spaceProfile] || SPACE_PROFILES.STANDARD;
+      let fired = 0;
+      const total = CONFIG.burstPulses;
+
+      const step = () => {
+        if (!spaceOn || isDestroying || fired >= total) {
+          if (burstStepTimerId) {
+            clearInterval(burstStepTimerId);
+            burstStepTimerId = null;
+          }
+          return;
+        }
+        fired++;
+        emitSingleSpaceKey(prof.holdMs);
+      };
+
+      step();
+      if (total > 1) {
+        burstStepTimerId = setInterval(step, CONFIG.burstGapMs);
+      }
+    };
+
+    const setAutoSpace = (on) => {
+      spaceOn = !!on;
+      stopSpaceTimers();
+
+      if (spaceOn) {
+        installNetConsoleHook();
+        if (spaceProfile === 'BURST') {
+          runBurstWindow();
+          spaceTimerId = setInterval(runBurstWindow, CONFIG.burstCooldownMs);
+        } else {
+          const prof = SPACE_PROFILES[spaceProfile] || SPACE_PROFILES.STANDARD;
+          const intervalMs = Math.max(30, Number(CONFIG.spaceIntervalMs) || prof.intervalMs);
+          emitSingleSpaceKey(prof.holdMs, true);
+          spaceTimerId = setInterval(() => emitSingleSpaceKey(prof.holdMs, false), intervalMs);
+        }
+      }
+      syncUi();
+    };
+
+    const applySpaceProfile = (profileKey) => {
+      if (!SPACE_PROFILES[profileKey]) return;
+      spaceProfile = profileKey;
+      const prof = SPACE_PROFILES[profileKey];
+      CONFIG.spaceIntervalMs = prof.intervalMs;
+      if (typeof intervalInput !== 'undefined' && intervalInput) {
+        intervalInput.value = String(CONFIG.spaceIntervalMs);
+      }
+      if (typeof customTypesRow !== 'undefined' && customTypesRow) {
+        customTypesRow.style.display = profileKey === 'CUSTOM_TYPES' ? 'flex' : 'none';
+      }
+      if (spaceOn) {
+        setAutoSpace(true);
+      } else {
+        syncUi();
       }
     };
 
@@ -533,7 +1072,6 @@
       syncUi();
     };
 
-    // --- HUD Flutuante do Personagem na Tela (Canto Superior Esquerdo) ---
     const charHudEl = document.createElement('div');
     charHudEl.id = 'k7CharHud';
     Object.assign(charHudEl.style, {
@@ -542,7 +1080,7 @@
       left: '16px',
       zIndex: '2147483646',
       minWidth: '220px',
-      maxWidth: '300px',
+      maxWidth: '310px',
       padding: '10px 12px',
       borderRadius: '10px',
       background: 'rgba(13, 17, 23, 0.92)',
@@ -588,7 +1126,7 @@
     const hudBody = document.createElement('div');
     Object.assign(hudBody.style, {
       display: 'grid',
-      gridTemplateColumns: '76px 1fr',
+      gridTemplateColumns: '80px 1fr',
       gap: '3px 6px',
       fontFamily: 'monospace',
       fontSize: '10.5px',
@@ -610,6 +1148,8 @@
     const hudAccVal = makeHudRow('Conta:');
     const hudMapVal = makeHudRow('Mapa:');
     const hudSceneVal = makeHudRow('Cena:');
+    const hudDropVal = makeHudRow('Último Drop:');
+    const hudSlotVal = makeHudRow('Slot/Dist:');
     const hudAutoVal = makeHudRow('MuAuto/WASM:');
     const hudNetVal = makeHudRow('Rede/Clock:');
     const hudHwidVal = makeHudRow('HWID:');
@@ -620,10 +1160,13 @@
     const refreshCharHud = () => {
       if (!charHudOpen) return;
       const info = getCharacterInfo();
+      const d = lastDropSeen ? (computeDistance(lastDropSeen.x, lastDropSeen.y) ?? 'n/d') : 'n/d';
       hudCharVal.textContent = info.char || '(não logado)';
       hudAccVal.textContent = info.account || '-';
       hudMapVal.textContent = info.map || '-';
       hudSceneVal.textContent = `${info.scene || '-'} (flag=${info.sceneFlag ?? '-'})`;
+      hudDropVal.textContent = lastMatchedDropInfo;
+      hudSlotVal.textContent = `${lastSlotSeen} | dist=${d === 'n/d' ? 'n/d' : `${d}t`}`;
       hudAutoVal.textContent = `UI=${muAutoOn ? 'ON' : 'OFF'} | WASM=${info.autoWasm ?? '-'}`;
       hudNetVal.textContent = `TX:${info.tx} RX:${info.rx} (${info.pps} pps) | ${info.clockScale}x`;
       hudHwidVal.textContent = info.hwid ? `${info.hwid.slice(0, 17)}...` : '(vazio)';
@@ -649,7 +1192,6 @@
       setCharHudOpen(false);
     });
 
-    // --- Modal de Guia Remoto via GitHub JSON ---
     const modalBackdrop = document.createElement('div');
     modalBackdrop.id = 'k7GuideModal';
     Object.assign(modalBackdrop.style, {
@@ -747,7 +1289,7 @@
       const g = guideObj && typeof guideObj === 'object' ? guideObj : FALLBACK_GUIDE_JSON;
       const charInfo = getCharacterInfo();
 
-      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v1.8'})`;
+      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v2.5'})`;
       modalContent.innerHTML = '';
 
       const ctxBanner = document.createElement('div');
@@ -761,7 +1303,7 @@
         fontFamily: 'monospace'
       });
       ctxBanner.textContent =
-        `Fonte: ${sourceTag} | Página: ${location.pathname} | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'} | Ponteiro: ${pointerMode} (${fixedX},${fixedY})`;
+        `Fonte: ${sourceTag} | Perfil: ${spaceProfile} | DistMáx: ${maxCollectDistance}t | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'}`;
       modalContent.appendChild(ctxBanner);
 
       if (g.notice) {
@@ -876,7 +1418,6 @@
       if (e.target === modalBackdrop) setGuideModalOpen(false);
     });
 
-    // --- Construção do Menu Flutuante Retrátil no TOPO ---
     const root = document.createElement('div');
     root.id = 'k7WamsDock';
     Object.assign(root.style, {
@@ -894,7 +1435,7 @@
 
     const panel = document.createElement('div');
     Object.assign(panel.style, {
-      width: '286px',
+      width: '298px',
       maxHeight: '84vh',
       overflowY: 'auto',
       background: 'rgba(22, 27, 34, 0.96)',
@@ -910,7 +1451,6 @@
       boxShadow: '0 10px 26px rgba(0,0,0,0.6)'
     });
 
-    // Aba superior (Show / Hide) na borda inferior do painel no topo
     const tabBtn = document.createElement('button');
     tabBtn.type = 'button';
     tabBtn.title = 'Mostrar/Ocultar Menu (Alt + Shift + H)';
@@ -962,7 +1502,7 @@
     });
 
     const headerTitle = document.createElement('span');
-    headerTitle.textContent = '7WAMS v1.8';
+    headerTitle.textContent = '7WAMS v2.5';
 
     const topBtnGroup = document.createElement('div');
     Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
@@ -1029,6 +1569,168 @@
     const bothRow = makeActionBtn('TUDO: OFF', 'Alt+Shift+X');
     const autoRow = makeActionBtn('MuAuto: OFF', 'Alt+Shift+A');
     const spaceRow = makeActionBtn('Auto-Space: OFF', 'Alt+Shift+S');
+
+    const spaceActionBar = document.createElement('div');
+    Object.assign(spaceActionBar.style, {
+      display: 'grid',
+      gridTemplateColumns: '1fr 1fr 1fr',
+      gap: '4px'
+    });
+
+    const makeBarMini = (txt, title, bg, border, color) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = txt;
+      b.title = title;
+      Object.assign(b.style, {
+        padding: '4px 5px',
+        borderRadius: '5px',
+        border: `1px solid ${border}`,
+        background: bg,
+        color,
+        fontSize: '9.5px',
+        fontWeight: '700',
+        cursor: 'pointer'
+      });
+      return b;
+    };
+
+    const testSpaceBtn = makeBarMini('1x Space', 'Dispara Space uma vez agora', '#064e3b', 'rgba(52,211,153,0.35)', '#a7f3d0');
+    const blockTypeBtn = makeBarMini('Bloq Type', 'Bloqueia o último type visto em 0x20 na sessão', '#451a03', 'rgba(251,146,60,0.4)', '#fdba74');
+    const strictModeBtn = makeBarMini(strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE', 'Alterna entre filtro estrito por janela 0x20 ou coleta livre', '#1e293b', 'rgba(148,163,184,0.3)', '#cbd5e1');
+    spaceActionBar.append(testSpaceBtn, blockTypeBtn, strictModeBtn);
+
+    const profileRow = document.createElement('div');
+    Object.assign(profileRow.style, {
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '6px',
+      fontSize: '11px',
+      color: '#8b949e'
+    });
+
+    const profileLabel = document.createElement('span');
+    profileLabel.textContent = 'Filtro Space:';
+
+    const profileSelect = document.createElement('select');
+    Object.assign(profileSelect.style, {
+      flex: '1',
+      padding: '3px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#0d1117',
+      color: '#e6edf3',
+      fontSize: '11px'
+    });
+    Object.entries(SPACE_PROFILES).forEach(([key, cfg]) => {
+      const opt = document.createElement('option');
+      opt.value = key;
+      opt.textContent = cfg.label;
+      profileSelect.appendChild(opt);
+    });
+    profileSelect.value = spaceProfile;
+    profileSelect.addEventListener('keydown', (e) => e.stopPropagation());
+    profileRow.append(profileLabel, profileSelect);
+
+    const customTypesRow = document.createElement('div');
+    Object.assign(customTypesRow.style, {
+      display: spaceProfile === 'CUSTOM_TYPES' ? 'flex' : 'none',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: '6px',
+      fontSize: '11px',
+      color: '#8b949e'
+    });
+    const customTypesLabel = document.createElement('span');
+    customTypesLabel.textContent = 'Types IDs:';
+    const customTypesInput = document.createElement('input');
+    customTypesInput.type = 'text';
+    customTypesInput.value = customTypesCsv;
+    customTypesInput.placeholder = '463,461,462';
+    Object.assign(customTypesInput.style, {
+      flex: '1',
+      padding: '3px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#0d1117',
+      color: '#e6edf3',
+      fontSize: '10.5px',
+      fontFamily: 'monospace'
+    });
+    customTypesInput.addEventListener('keydown', (e) => e.stopPropagation());
+    customTypesRow.append(customTypesLabel, customTypesInput);
+
+    const distRow = document.createElement('label');
+    Object.assign(distRow.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      fontSize: '11px',
+      color: '#8b949e'
+    });
+    distRow.textContent = 'Distância Máx (tiles):';
+
+    const distInput = document.createElement('input');
+    distInput.type = 'number';
+    distInput.min = '1';
+    distInput.max = '60';
+    distInput.step = '1';
+    distInput.value = String(maxCollectDistance);
+    Object.assign(distInput.style, {
+      width: '78px',
+      padding: '3px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#0d1117',
+      color: '#e6edf3',
+      fontSize: '11px',
+      textAlign: 'right'
+    });
+    distInput.addEventListener('keydown', (e) => e.stopPropagation());
+    distRow.appendChild(distInput);
+
+    dropStatusEl = document.createElement('div');
+    Object.assign(dropStatusEl.style, {
+      fontSize: '9.5px',
+      color: '#7dd3fc',
+      fontFamily: 'monospace',
+      padding: '3px 6px',
+      borderRadius: '4px',
+      background: 'rgba(8, 51, 68, 0.45)',
+      border: '1px solid rgba(34, 211, 238, 0.18)'
+    });
+    dropStatusEl.textContent = 'Drop alvo: aguardando 0x20...';
+
+    const ppsGuardRow = document.createElement('label');
+    Object.assign(ppsGuardRow.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      fontSize: '11px',
+      color: '#8b949e'
+    });
+    ppsGuardRow.textContent = 'Teto Space PPS:';
+
+    const ppsGuardInput = document.createElement('input');
+    ppsGuardInput.type = 'number';
+    ppsGuardInput.min = '0';
+    ppsGuardInput.max = '100';
+    ppsGuardInput.step = '1';
+    ppsGuardInput.value = String(maxSafeSpacePps);
+    Object.assign(ppsGuardInput.style, {
+      width: '78px',
+      padding: '3px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#0d1117',
+      color: '#e6edf3',
+      fontSize: '11px',
+      textAlign: 'right'
+    });
+    ppsGuardInput.addEventListener('keydown', (e) => e.stopPropagation());
+    ppsGuardRow.appendChild(ppsGuardInput);
+
     const ptrRow = makeActionBtn('Ponteiro: OFF', 'Modo');
 
     const captureBar = document.createElement('div');
@@ -1139,7 +1841,6 @@
     intervalInput.addEventListener('keydown', (e) => e.stopPropagation());
     intervalWrap.appendChild(intervalInput);
 
-    // --- Seção completa: TODAS as funções + Lacunas de Edição ---
     const extrasToggleBtn = makeActionBtn('Todas Funções & Lacunas: OFF', 'Menu');
 
     const extrasBox = document.createElement('div');
@@ -1210,11 +1911,9 @@
         fontSize: '10px',
         fontFamily: 'monospace'
       });
-      inp.addEventListener('keydown', (e) => e.stopPropagation());
       return inp;
     };
 
-    // 1. Entrada & Mira
     const secInput = makeSecTitle('1. ENTRADA & MIRA (WASM)');
     const gInput = makeGrid(2);
     const lBtnDown = makeSmallBtn('L-Down', '_mu_lbutton(1)');
@@ -1228,13 +1927,16 @@
     const stickRow = document.createElement('div');
     Object.assign(stickRow.style, { display: 'flex', gap: '4px', alignItems: 'center', fontSize: '9.5px', color: '#8b949e' });
     const sxInput = makeParamInput('stickX (-100..100)', '0', '48px');
+    sxInput.addEventListener('keydown', (e) => e.stopPropagation());
     const syInput = makeParamInput('stickY (-100..100)', '0', '48px');
+    syInput.addEventListener('keydown', (e) => e.stopPropagation());
     const vkInput = makeParamInput('vk (ex: 32)', '32', '40px');
+    vkInput.addEventListener('keydown', (e) => e.stopPropagation());
     const chInput = makeParamInput('ch (ex: 32)', '32', '40px');
+    chInput.addEventListener('keydown', (e) => e.stopPropagation());
     const keyPulseBtn = makeSmallBtn('Key', '_mu_key(1/0, vk, ch)');
     stickRow.append(sxInput, syInput, vkInput, chInput, keyPulseBtn);
 
-    // 2. Automação, Cena, Mundo & HUD
     const secGame = makeSecTitle('2. AUTO, CENA, MUNDO & HUD');
     const gGame = makeGrid(2);
     const autoAtk1Btn = makeSmallBtn('AutoAtk 1', '_mu_auto_attack(1)');
@@ -1247,22 +1949,40 @@
     const identBtn = makeSmallBtn('Char Info', 'Lê _mu_ident() e exibe no HUD/Diagnóstico');
     gGame.append(autoAtk1Btn, autoAtk0Btn, autoGetBtn, sceneFlagBtn, enterWorldBtn, minimapBtn, flushMeshBtn, identBtn);
 
-    // 3. Servidor & Chat
-    const secSrvChat = makeSecTitle('3. SERVIDOR & CHAT');
+    const secSrvChat = makeSecTitle('3. SERVIDOR & CHAT (↑/↓ MACRO & ENTER)');
     const srvChatRow = document.createElement('div');
     Object.assign(srvChatRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const srvIdxInput = makeParamInput('srvIdx', '0', '44px');
+    srvIdxInput.addEventListener('keydown', (e) => e.stopPropagation());
     const pickSrvBtn = makeSmallBtn('PickSrv', '_mu_pick_server(idx)');
     const listSrvBtn = makeSmallBtn('ListSrv', '_mu_list_servers()');
     srvChatRow.append(srvIdxInput, pickSrvBtn, listSrvBtn);
 
     const chatRow = document.createElement('div');
     Object.assign(chatRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
-    const chatInput = makeParamInput('texto / comando chat', '/info');
-    const chatSendBtn = makeSmallBtn('Chat', '_mu_chat(str)');
+    const chatInput = makeParamInput('comando/msg (↑/↓ histórico, Enter envia)', '/info');
+    const chatSendBtn = makeSmallBtn('Chat', 'Envia comando ou mensagem de chat', '#0e7490');
     chatRow.append(chatInput, chatSendBtn);
 
-    // 4. Rede, Áudio/Visibilidade & MainLoop
+    // Navegação por setas ↑ e ↓ no campo de chat + Enter para enviar
+    chatInput.addEventListener('keydown', (e) => {
+      e.stopPropagation();
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!chatHistory.length) return;
+        chatHistoryIndex = Math.max(0, chatHistoryIndex - 1);
+        chatInput.value = chatHistory[chatHistoryIndex] || '';
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        if (!chatHistory.length) return;
+        chatHistoryIndex = Math.min(chatHistory.length, chatHistoryIndex + 1);
+        chatInput.value = chatHistoryIndex < chatHistory.length ? (chatHistory[chatHistoryIndex] || '') : '';
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        sendChatMessage(chatInput.value);
+      }
+    });
+
     const secSys = makeSecTitle('4. REDE, VISIBILIDADE & LOOP');
     const gSys = makeGrid(2);
     const netDropBtn = makeSmallBtn('NetDrop', '_mu_net_drop()', '#3b1818');
@@ -1275,7 +1995,6 @@
     const loopResumeBtn = makeSmallBtn('LoopResume', 'MainLoop.resume()');
     gSys.append(netDropBtn, audible1Btn, audible0Btn, pageShowBtn, pageHid1Btn, pageHid0Btn, loopPauseBtn, loopResumeBtn);
 
-    // 5. Vetores de Teste Anti-Hack / Auditoria Servidor
     const secHack = makeSecTitle('5. TESTES ANTI-HACK / AUDITORIA');
     const gHack = makeGrid(2);
     const autoClickBtn = makeSmallBtn('AutoClick: OFF', 'Spam controlado de L/R button');
@@ -1284,27 +2003,29 @@
     const credTestBtn = makeSmallBtn('Cred Test', 'Envia postMessage mu-login de teste');
     gHack.append(autoClickBtn, clockBtn, resetHwidBtn, credTestBtn);
 
-    // 6. postMessage & Fatal Test
     const secMsg = makeSecTitle('6. POSTMESSAGE & FATAL OVERLAY');
     const gMsg = makeGrid(2);
     const msgAuto1Btn = makeSmallBtn('Msg mu-auto:1', 'postMessage mu-auto on=1');
     const msgAuto0Btn = makeSmallBtn('Msg mu-auto:0', 'postMessage mu-auto on=0');
     const fatalCodeInput = makeParamInput('código (crash/network/oom/webgl)', 'crash');
+    fatalCodeInput.addEventListener('keydown', (e) => e.stopPropagation());
     const fatalTestBtn = makeSmallBtn('FatalTest', 'postMessage mu-fatal-test', '#3b1818');
     gMsg.append(msgAuto1Btn, msgAuto0Btn, fatalCodeInput, fatalTestBtn);
 
-    // 7. Lacunas de "EDITAR" (Storage + Memória Linear WASM HEAP32)
     const secEdit = makeSecTitle('7. LACUNAS DE EDITAR (STORAGE / HEAP)');
     const storageRow = document.createElement('div');
     Object.assign(storageRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const stKeyInput = makeParamInput('chave localStorage', 'mu97k-hwid', '90px');
+    stKeyInput.addEventListener('keydown', (e) => e.stopPropagation());
     const stValInput = makeParamInput('novo valor', '');
+    stValInput.addEventListener('keydown', (e) => e.stopPropagation());
     const stSetBtn = makeSmallBtn('Editar LS', 'Grava valor no localStorage', '#312e81');
     storageRow.append(stKeyInput, stValInput, stSetBtn);
 
     const heapScanRow = document.createElement('div');
     Object.assign(heapScanRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const heapSearchInput = makeParamInput('valor Int32', '100', '74px');
+    heapSearchInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapScanBtn = makeSmallBtn('Scan', 'Busca Int32 na memória WASM');
     const heapRefineBtn = makeSmallBtn('Refinar', 'Filtra endereços encontrados');
     heapScanRow.append(heapSearchInput, heapScanBtn, heapRefineBtn);
@@ -1312,7 +2033,9 @@
     const heapWriteRow = document.createElement('div');
     Object.assign(heapWriteRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const heapAddrInput = makeParamInput('endereço (ex: 0x1040)', '', '90px');
+    heapAddrInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapNewValInput = makeParamInput('novo Int32', '9999', '66px');
+    heapNewValInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapWriteBtn = makeSmallBtn('Editar Mem', 'Escreve Int32 em HEAP32', '#4c1d95');
     heapWriteRow.append(heapAddrInput, heapNewValInput, heapWriteBtn);
 
@@ -1324,9 +2047,32 @@
     });
     heapResultEl.textContent = 'Heap Scan: pronto (0 hits).';
 
-    // 8. Observador de Estado & Lacunas
-    const secGap = makeSecTitle('8. OBSERVADOR DE ESTADO & LACUNAS');
-    const inspectBtn = makeSmallBtn('Atualizar Diagnóstico & Lacunas', 'Lê Module, WebSocket, HWID, Browser e lacunas', '#1e3a5f');
+    const secLoot = makeSecTitle('8. LOG DE ITENS COLETADOS');
+    const lootBtnRow = makeGrid(2);
+    const copyLootBtn = makeSmallBtn('Copiar Log', 'Copia histórico de coletas para área de transferência', '#0f766e');
+    const clearLootBtn = makeSmallBtn('Limpar Log', 'Limpa o log de itens coletados', '#3b1818');
+    lootBtnRow.append(copyLootBtn, clearLootBtn);
+
+    lootLogEl = document.createElement('pre');
+    Object.assign(lootLogEl.style, {
+      margin: '0',
+      padding: '6px',
+      maxHeight: '115px',
+      overflowY: 'auto',
+      borderRadius: '5px',
+      background: '#090c10',
+      border: '1px solid rgba(45, 212, 191, 0.2)',
+      color: '#99f6e4',
+      fontSize: '8.5px',
+      lineHeight: '1.35',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+      fontFamily: 'monospace'
+    });
+    lootLogEl.textContent = 'Nenhum item/coleta registrado ainda.';
+
+    const secGap = makeSecTitle('9. OBSERVADOR DE DROPS & LACUNAS');
+    const inspectBtn = makeSmallBtn('Atualizar Diagnóstico & Drops', 'Lê Module, Drops 0x20, WebSocket e lacunas', '#1e3a5f');
 
     gapReportEl = document.createElement('pre');
     Object.assign(gapReportEl.style, {
@@ -1342,7 +2088,7 @@
       wordBreak: 'break-word',
       fontFamily: 'monospace'
     });
-    gapReportEl.textContent = 'Clique em "Atualizar Diagnóstico & Lacunas" para auditar.';
+    gapReportEl.textContent = 'Clique em "Atualizar Diagnóstico & Drops" para auditar.';
 
     extrasBox.append(
       secInput, gInput, stickRow,
@@ -1352,10 +2098,10 @@
       secHack, gHack,
       secMsg, gMsg,
       secEdit, storageRow, heapScanRow, heapWriteRow, heapResultEl,
+      secLoot, lootBtnRow, lootLogEl,
       secGap, inspectBtn, gapReportEl
     );
 
-    // Contadores + Log + CLR
     const telemetryBox = document.createElement('div');
     Object.assign(telemetryBox.style, {
       display: 'flex',
@@ -1415,6 +2161,12 @@
       bothRow.btn,
       autoRow.btn,
       spaceRow.btn,
+      spaceActionBar,
+      profileRow,
+      customTypesRow,
+      distRow,
+      dropStatusEl,
+      ppsGuardRow,
       ptrRow.btn,
       captureBar,
       coordsRow,
@@ -1425,11 +2177,9 @@
       hint
     );
 
-    // Painel acima e aba Show/Hide logo abaixo, centralizados no topo
     root.append(panel, tabBtn);
     stage.appendChild(root);
 
-    // --- Atualização de Estado e UI ---
     const styleBtnState = (el, isOn, activeBg, activeBorder) => {
       el.style.background = isOn ? activeBg : '#21262d';
       el.style.borderColor = isOn ? activeBorder : 'rgba(255,255,255,0.14)';
@@ -1438,7 +2188,7 @@
 
     const syncStatsUi = () => {
       const wsTx = window.__k7WsStats ? window.__k7WsStats.txCount : 0;
-      statsText.textContent = `SP:${spaceCount} AU:${muAutoCount} PT:${ptrCount} ED:${editCount} TX:${wsTx}`;
+      statsText.textContent = `SP:${spaceCount} AU:${muAutoCount} EX:${extraCallCount} TX:${wsTx}`;
       logBtn.textContent = logEnabled ? 'LOG:ON' : 'LOG:OFF';
       logBtn.style.background = logEnabled ? '#0e7490' : '#21262d';
       logBtn.style.borderColor = logEnabled ? '#22d3ee' : 'rgba(255,255,255,0.16)';
@@ -1446,7 +2196,7 @@
 
     const syncTopCollapseOffset = () => {
       if (collapsed) {
-        const panelHeight = panel.offsetHeight || 295;
+        const panelHeight = panel.offsetHeight || 400;
         root.style.transform = `translate(-50%, -${panelHeight}px)`;
       } else {
         root.style.transform = 'translate(-50%, 0)';
@@ -1459,7 +2209,10 @@
 
       bothRow.left.textContent = bothOn ? 'TUDO: ON' : 'TUDO: OFF';
       autoRow.left.textContent = muAutoOn ? 'MuAuto: ON' : 'MuAuto: OFF';
-      spaceRow.left.textContent = spaceOn ? 'Auto-Space: ON' : 'Auto-Space: OFF';
+      spaceRow.left.textContent = spaceOn ? `Auto-Space: ON (${spaceProfile})` : 'Auto-Space: OFF';
+      strictModeBtn.textContent = strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE';
+      profileSelect.value = spaceProfile;
+      customTypesRow.style.display = spaceProfile === 'CUSTOM_TYPES' ? 'flex' : 'none';
       extrasToggleBtn.left.textContent = extrasOpen ? 'Todas Funções & Lacunas: ON' : 'Todas Funções & Lacunas: OFF';
       extrasBox.style.display = extrasOpen ? 'flex' : 'none';
 
@@ -1525,39 +2278,6 @@
       return { x: fixedX, y: fixedY };
     };
 
-    const setMuAuto = (on) => {
-      muAutoOn = !!on;
-      if (muAutoOn) {
-        if (pointerMode === 'KEEP') {
-          anchoredX = lastPointerX ?? fixedX;
-          anchoredY = lastPointerY ?? fixedY;
-        }
-        sendMuAuto(true);
-        syncPointerLoop();
-        applyPointerPolicy(true);
-      } else {
-        stopPointerLoop();
-        anchoredX = null;
-        anchoredY = null;
-        sendMuAuto(false);
-      }
-      refreshCharHud();
-      syncUi();
-    };
-
-    const setAutoSpace = (on) => {
-      spaceOn = !!on;
-      if (spaceTimerId) {
-        clearInterval(spaceTimerId);
-        spaceTimerId = null;
-      }
-      if (spaceOn) {
-        pressSpaceOnce();
-        spaceTimerId = setInterval(pressSpaceOnce, CONFIG.spaceIntervalMs);
-      }
-      syncUi();
-    };
-
     const setBoth = (on) => {
       const targetState = !!on;
       setMuAuto(targetState);
@@ -1571,6 +2291,13 @@
 
     const snapshotState = () => ({
       spaceIntervalMs: CONFIG.spaceIntervalMs,
+      spaceProfile,
+      strictFilterMode,
+      customTypesCsv,
+      maxSafeSpacePps,
+      maxCollectDistance,
+      blockedDropTypes: Array.from(blockedDropTypes),
+      chatHistory: chatHistory.slice(),
       collapsed,
       logEnabled,
       extrasOpen,
@@ -1597,6 +2324,7 @@
       remountTimerId = setTimeout(() => {
         remountTimerId = null;
         if (isDestroying) return;
+        installNetConsoleHook();
         if (!document.getElementById('k7WamsDock')) {
           mountMenu(snapshotState());
         }
@@ -1624,7 +2352,6 @@
     };
     window.addEventListener('resize', onWindowResize);
 
-    // --- Eventos principais ---
     tabBtn.addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(!collapsed); });
     guideBtn.addEventListener('click', (e) => { e.stopPropagation(); setGuideModalOpen(!guideModalOpen); });
     charHudBtn.addEventListener('click', (e) => { e.stopPropagation(); setCharHudOpen(!charHudOpen); });
@@ -1632,6 +2359,45 @@
     bothRow.btn.addEventListener('click', (e) => { e.stopPropagation(); setBoth(!(muAutoOn && spaceOn)); });
     autoRow.btn.addEventListener('click', (e) => { e.stopPropagation(); setMuAuto(!muAutoOn); });
     spaceRow.btn.addEventListener('click', (e) => { e.stopPropagation(); setAutoSpace(!spaceOn); });
+
+    testSpaceBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      emitSingleSpaceKey(CONFIG.spaceHoldMs, true);
+    });
+
+    blockTypeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (lastDropSeen && typeof lastDropSeen.type === 'number') {
+        blockedDropTypes.add(lastDropSeen.type);
+        if (dropStatusEl) {
+          dropStatusEl.textContent = `Bloqueado type=${lastDropSeen.type} (total=${blockedDropTypes.size})`;
+        }
+        logDbg(`Type ${lastDropSeen.type} adicionado aos bloqueados da sessão.`, { force: true });
+        syncStatsUi();
+      }
+    });
+
+    strictModeBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      strictFilterMode = !strictFilterMode;
+      syncUi();
+    });
+
+    profileSelect.addEventListener('change', (e) => { e.stopPropagation(); applySpaceProfile(profileSelect.value); });
+    customTypesInput.addEventListener('change', () => {
+      customTypesCsv = String(customTypesInput.value || '463').trim();
+      customTypesInput.value = customTypesCsv;
+    });
+    distInput.addEventListener('change', () => {
+      maxCollectDistance = Math.max(1, Math.min(60, Number(distInput.value) || 12));
+      distInput.value = String(maxCollectDistance);
+      syncUi();
+    });
+    ppsGuardInput.addEventListener('change', () => {
+      maxSafeSpacePps = Math.max(0, Math.min(100, Number(ppsGuardInput.value) || 0));
+      ppsGuardInput.value = String(maxSafeSpacePps);
+      syncUi();
+    });
     ptrRow.btn.addEventListener('click', (e) => { e.stopPropagation(); cyclePointerMode(); });
     grabBtn.addEventListener('click', (e) => { e.stopPropagation(); grabCurrentPointer(); });
 
@@ -1642,7 +2408,6 @@
       syncUi();
     });
 
-    // --- Eventos de todas as funções extras ---
     lBtnDown.addEventListener('click', (e) => { e.stopPropagation(); callWasmFn('_mu_lbutton', 1); });
     lBtnUp.addEventListener('click', (e) => { e.stopPropagation(); callWasmFn('_mu_lbutton', 0); });
     rBtnDown.addEventListener('click', (e) => { e.stopPropagation(); callWasmFn('_mu_rbutton', 1); });
@@ -1697,7 +2462,7 @@
 
     chatSendBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      callWasmWithCString('_mu_chat', chatInput.value);
+      sendChatMessage(chatInput.value);
     });
 
     netDropBtn.addEventListener('click', (e) => { e.stopPropagation(); callWasmFn('_mu_net_drop'); });
@@ -1769,7 +2534,6 @@
       postToGame({ type: 'mu-fatal-test', code: String(fatalCodeInput.value || 'crash').trim() });
     });
 
-    // --- Eventos das Lacunas de EDITAR ---
     stSetBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const k = String(stKeyInput.value || '').trim();
@@ -1814,6 +2578,20 @@
         : 'Falha ao editar endereço HEAP32.';
     });
 
+    copyLootBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const txt = lootLogEl ? lootLogEl.textContent : '';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(txt).catch(() => {});
+      }
+    });
+
+    clearLootBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      collectedHistory.length = 0;
+      renderCollectedLog();
+    });
+
     inspectBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       inspectGapsAndState();
@@ -1842,11 +2620,14 @@
     resetBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       spaceCount = 0;
+      spaceSkippedFilter = 0;
+      spaceThrottledCount = 0;
       muAutoCount = 0;
       ptrCount = 0;
       extraCallCount = 0;
       editCount = 0;
       untrustedCount = 0;
+      seenDropTypes.clear();
       if (window.__k7WsStats) {
         window.__k7WsStats.txCount = 0;
         window.__k7WsStats.rxCount = 0;
@@ -1903,6 +2684,35 @@
       both: setBoth,
       muAuto: setMuAuto,
       space: setAutoSpace,
+      sendChat: sendChatMessage,
+      chatHistory: () => chatHistory.slice(),
+      pulseSpace: () => emitSingleSpaceKey(CONFIG.spaceHoldMs, true),
+      setStrictFilter: (v) => {
+        strictFilterMode = !!v;
+        syncUi();
+      },
+      blockType: (t) => {
+        const n = Number(t);
+        if (Number.isFinite(n)) {
+          blockedDropTypes.add(n);
+          syncStatsUi();
+        }
+      },
+      clearBlockedTypes: () => {
+        blockedDropTypes.clear();
+        syncStatsUi();
+      },
+      setSpaceProfile: applySpaceProfile,
+      setMaxDistance: (n) => {
+        maxCollectDistance = Math.max(1, Number(n) || 12);
+        distInput.value = String(maxCollectDistance);
+        syncUi();
+      },
+      setMaxSpacePps: (n) => {
+        maxSafeSpacePps = Math.max(0, Number(n) || 0);
+        ppsGuardInput.value = String(maxSafeSpacePps);
+        syncUi();
+      },
       setPointerMode,
       setAutoClick: setAutoClickMode,
       setClockScale,
@@ -1916,6 +2726,7 @@
       callWasmStr: callWasmWithCString,
       postToGame,
       charInfo: getCharacterInfo,
+      collectedLog: () => collectedHistory.slice(),
       showCharHud: setCharHudOpen,
       openGuide: () => setGuideModalOpen(true),
       closeGuide: () => setGuideModalOpen(false),
@@ -1932,6 +2743,8 @@
       },
       resetStats: () => {
         spaceCount = 0;
+        spaceSkippedFilter = 0;
+        spaceThrottledCount = 0;
         muAutoCount = 0;
         ptrCount = 0;
         extraCallCount = 0;
@@ -1942,6 +2755,8 @@
       destroy: () => {
         isDestroying = true;
         setBoth(false);
+        stopMuAutoRetry();
+        stopSpaceTimers();
         setAutoClickMode('OFF');
         setClockScale(1);
         stopPointerLoop();
