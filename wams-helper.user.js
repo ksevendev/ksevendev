@@ -222,7 +222,7 @@
       const now = origPerfNow();
       if (!force && now - lastExtraLogAt < 120) return;
       lastExtraLogAt = now;
-      console.log(`[WAMS v2.6] ${msg}`);
+      console.log(`[WAMS v2.0] ${msg}`);
     };
 
     const getGameWindow = () => {
@@ -1532,7 +1532,7 @@
     });
 
     const headerTitle = document.createElement('span');
-    headerTitle.textContent = '7WAMS v2.6';
+    headerTitle.textContent = '7WAMS v2.0';
 
     const topBtnGroup = document.createElement('div');
     Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
