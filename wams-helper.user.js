@@ -11,6 +11,54 @@
 // ==/UserScript==
 
 (() => {
+  const META_STORAGE_KEY = 'k7_wams_last_update_v2';
+
+  const formatPtBrDateTime = (dateObj = new Date()) => {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(dateObj.getDate())}/${pad(dateObj.getMonth() + 1)}/${dateObj.getFullYear()} ${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}:${pad(dateObj.getSeconds())}`;
+  };
+
+  const readLocalMeta = () => {
+    try {
+      const raw = localStorage.getItem(META_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            lastUpdate: parsed.lastUpdate || formatPtBrDateTime(),
+            lastUpdateIso: parsed.lastUpdateIso || new Date().toISOString(),
+            modifiedCount: Number(parsed.modifiedCount) || 0,
+            lastReason: parsed.lastReason || 'init'
+          };
+        }
+      }
+    } catch (e) {}
+    return {
+      lastUpdate: formatPtBrDateTime(),
+      lastUpdateIso: new Date().toISOString(),
+      modifiedCount: 0,
+      lastReason: 'init'
+    };
+  };
+
+  let localMeta = readLocalMeta();
+
+  const touchLocalMeta = (reason = 'update') => {
+    const now = new Date();
+    localMeta = {
+      lastUpdate: formatPtBrDateTime(now),
+      lastUpdateIso: now.toISOString(),
+      modifiedCount: (Number(localMeta.modifiedCount) || 0) + 1,
+      lastReason: String(reason || 'update')
+    };
+    try {
+      localStorage.setItem(META_STORAGE_KEY, JSON.stringify(localMeta));
+    } catch (e) {}
+    return localMeta;
+  };
+
+  touchLocalMeta('script_start');
+
   const DEFAULT_CONFIG = {
     guideJsonUrl: 'https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-guide.json',
     spaceIntervalMs: 180,
@@ -48,8 +96,8 @@
 
   const FALLBACK_GUIDE_JSON = {
     title: '7WAMS Control — Guia Operacional & Log de Coleta',
-    version: '2.6 (Fallback Local)',
-    updatedAt: '2026-12-05',
+    version: '2.0',
+    updatedAt: localMeta.lastUpdate,
     notice: 'Chat seguro via Enter/input sem chamada direta arriscada a _mu_chat, com histórico por setas ↑ e ↓.',
     sections: [
       {
@@ -102,6 +150,14 @@
     window.WebSocket.prototype = OrigWS.prototype;
     Object.assign(window.WebSocket, OrigWS);
   }
+
+  const isEditableElement = (el) => {
+    if (!el || typeof el !== 'object') return false;
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (el.isContentEditable) return true;
+    return false;
+  };
 
   const mountMenu = (preservedState = null) => {
     if (window.__k7WamsCtrl) {
@@ -214,6 +270,7 @@
       } else {
         performance.now = () => clockBaseVirtual + (origPerfNow() - clockBaseReal) * clockScale;
       }
+      touchLocalMeta('clock_scale');
       logDbg(`Clock scale ajustado para ${clockScale}x`, { force: true });
     };
 
@@ -612,9 +669,9 @@
         if (chatHistory.length > 50) chatHistory.shift();
       }
       chatHistoryIndex = chatHistory.length;
+      touchLocalMeta('chat_history');
     };
 
-    // Envio seguro sem chamar _mu_chat diretamente (evita trap no WASM)
     const sendChatMessage = (rawText) => {
       const text = String(rawText || '').trim();
       if (!text) return;
@@ -627,11 +684,6 @@
 
       extraCallCount++;
       try {
-        if (target && typeof target.focus === 'function') {
-          try { target.focus(); } catch (e) {}
-        }
-
-        // Se já existe um input ativo no documento do jogo, preenche e envia Enter
         const activeEl = gdoc && gdoc.activeElement;
         if (activeEl && activeEl !== gdoc.body && ('value' in activeEl)) {
           activeEl.value = text;
@@ -639,7 +691,6 @@
           activeEl.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
           activeEl.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
         } else {
-          // Abre o chat com Enter, digita caracteres e confirma com Enter
           if (target && typeof target.dispatchEvent === 'function') {
             target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
             target.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
@@ -796,6 +847,7 @@
       const oldVal = h32[idx];
       h32[idx] = Number(newVal) | 0;
       editCount++;
+      touchLocalMeta('heap_write');
       logDbg(`HEAP32[0x${addr.toString(16)}] alterado: ${oldVal} -> ${h32[idx]}`, { force: true });
       syncStatsUi();
       return true;
@@ -823,6 +875,7 @@
       const blockedList = Array.from(blockedDropTypes).join(', ') || 'nenhum';
 
       const summary = [
+        `last-update: ${localMeta.lastUpdate} | modified: #${localMeta.modifiedCount} (${localMeta.lastReason})`,
         `char:"${info.char || '-'}" acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
         `rt:${info.runtime} autoWasm:${info.autoWasm ?? 'n/a'} sceneFlag:${info.sceneFlag ?? 'n/a'} clock:${clockScale}x`,
         `perfil:${spaceProfile} modo:${strictFilterMode ? 'ESTRITO' : 'LIVRE'} spacePPS:${getCurrentSpacePps()}/${maxSafeSpacePps} (flt:${spaceSkippedFilter})`,
@@ -1076,6 +1129,7 @@
       if (typeof customTypesRow !== 'undefined' && customTypesRow) {
         customTypesRow.style.display = profileKey === 'CUSTOM_TYPES' ? 'flex' : 'none';
       }
+      touchLocalMeta('space_profile');
       if (spaceOn) {
         setAutoSpace(true);
       } else {
@@ -1319,7 +1373,7 @@
       const g = guideObj && typeof guideObj === 'object' ? guideObj : FALLBACK_GUIDE_JSON;
       const charInfo = getCharacterInfo();
 
-      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (${g.version || 'v2.6'})`;
+      modalTitleEl.textContent = `${g.title || 'Guia 7WAMS'} (v${g.version || '2.0'})`;
       modalContent.innerHTML = '';
 
       const ctxBanner = document.createElement('div');
@@ -1333,7 +1387,7 @@
         fontFamily: 'monospace'
       });
       ctxBanner.textContent =
-        `Fonte: ${sourceTag} | Perfil: ${spaceProfile} | DistMáx: ${maxCollectDistance}t | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'}`;
+        `Fonte: ${sourceTag} | Last-Update: ${localMeta.lastUpdate} (#${localMeta.modifiedCount}) | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'}`;
       modalContent.appendChild(ctxBanner);
 
       if (g.notice) {
@@ -1660,7 +1714,6 @@
       profileSelect.appendChild(opt);
     });
     profileSelect.value = spaceProfile;
-    profileSelect.addEventListener('keydown', (e) => e.stopPropagation());
     profileRow.append(profileLabel, profileSelect);
 
     const customTypesRow = document.createElement('div');
@@ -1688,7 +1741,6 @@
       fontSize: '10.5px',
       fontFamily: 'monospace'
     });
-    customTypesInput.addEventListener('keydown', (e) => e.stopPropagation());
     customTypesRow.append(customTypesLabel, customTypesInput);
 
     const distRow = document.createElement('label');
@@ -1717,7 +1769,6 @@
       fontSize: '11px',
       textAlign: 'right'
     });
-    distInput.addEventListener('keydown', (e) => e.stopPropagation());
     distRow.appendChild(distInput);
 
     dropStatusEl = document.createElement('div');
@@ -1758,7 +1809,6 @@
       fontSize: '11px',
       textAlign: 'right'
     });
-    ppsGuardInput.addEventListener('keydown', (e) => e.stopPropagation());
     ppsGuardRow.appendChild(ppsGuardInput);
 
     const ptrRow = makeActionBtn('Ponteiro: OFF', 'Modo');
@@ -1827,7 +1877,6 @@
         fontSize: '11px',
         textAlign: 'right'
       });
-      inp.addEventListener('keydown', (e) => e.stopPropagation());
       return inp;
     };
 
@@ -1868,7 +1917,6 @@
       fontSize: '11px',
       textAlign: 'right'
     });
-    intervalInput.addEventListener('keydown', (e) => e.stopPropagation());
     intervalWrap.appendChild(intervalInput);
 
     const extrasToggleBtn = makeActionBtn('Todas Funções & Lacunas: OFF', 'Menu');
@@ -1941,6 +1989,11 @@
         fontSize: '10px',
         fontFamily: 'monospace'
       });
+      inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      inp.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        inp.focus();
+      });
       return inp;
     };
 
@@ -1957,13 +2010,9 @@
     const stickRow = document.createElement('div');
     Object.assign(stickRow.style, { display: 'flex', gap: '4px', alignItems: 'center', fontSize: '9.5px', color: '#8b949e' });
     const sxInput = makeParamInput('stickX (-100..100)', '0', '48px');
-    sxInput.addEventListener('keydown', (e) => e.stopPropagation());
     const syInput = makeParamInput('stickY (-100..100)', '0', '48px');
-    syInput.addEventListener('keydown', (e) => e.stopPropagation());
     const vkInput = makeParamInput('vk (ex: 32)', '32', '40px');
-    vkInput.addEventListener('keydown', (e) => e.stopPropagation());
     const chInput = makeParamInput('ch (ex: 32)', '32', '40px');
-    chInput.addEventListener('keydown', (e) => e.stopPropagation());
     const keyPulseBtn = makeSmallBtn('Key', '_mu_key(1/0, vk, ch)');
     stickRow.append(sxInput, syInput, vkInput, chInput, keyPulseBtn);
 
@@ -1983,19 +2032,17 @@
     const srvChatRow = document.createElement('div');
     Object.assign(srvChatRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const srvIdxInput = makeParamInput('srvIdx', '0', '44px');
-    srvIdxInput.addEventListener('keydown', (e) => e.stopPropagation());
     const pickSrvBtn = makeSmallBtn('PickSrv', '_mu_pick_server(idx)');
     const listSrvBtn = makeSmallBtn('ListSrv', '_mu_list_servers()');
     srvChatRow.append(srvIdxInput, pickSrvBtn, listSrvBtn);
 
     const chatRow = document.createElement('div');
     Object.assign(chatRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
-    const chatInput = makeParamInput('comando/msg (↑/↓ histórico, Enter envia)', '/info');
+    const chatInput = makeParamInput('digite comando/msg (↑/↓ histórico, Enter envia)', '/info');
     const chatSendBtn = makeSmallBtn('Chat', 'Envia comando ou mensagem de chat com segurança', '#0e7490');
     chatRow.append(chatInput, chatSendBtn);
 
     chatInput.addEventListener('keydown', (e) => {
-      e.stopPropagation();
       if (e.key === 'ArrowUp') {
         e.preventDefault();
         if (!chatHistory.length) return;
@@ -2037,7 +2084,6 @@
     const msgAuto1Btn = makeSmallBtn('Msg mu-auto:1', 'postMessage mu-auto on=1');
     const msgAuto0Btn = makeSmallBtn('Msg mu-auto:0', 'postMessage mu-auto on=0');
     const fatalCodeInput = makeParamInput('código (crash/network/oom/webgl)', 'crash');
-    fatalCodeInput.addEventListener('keydown', (e) => e.stopPropagation());
     const fatalTestBtn = makeSmallBtn('FatalTest', 'postMessage mu-fatal-test', '#3b1818');
     gMsg.append(msgAuto1Btn, msgAuto0Btn, fatalCodeInput, fatalTestBtn);
 
@@ -2045,16 +2091,13 @@
     const storageRow = document.createElement('div');
     Object.assign(storageRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const stKeyInput = makeParamInput('chave localStorage', 'mu97k-hwid', '90px');
-    stKeyInput.addEventListener('keydown', (e) => e.stopPropagation());
     const stValInput = makeParamInput('novo valor', '');
-    stValInput.addEventListener('keydown', (e) => e.stopPropagation());
     const stSetBtn = makeSmallBtn('Editar LS', 'Grava valor no localStorage', '#312e81');
     storageRow.append(stKeyInput, stValInput, stSetBtn);
 
     const heapScanRow = document.createElement('div');
     Object.assign(heapScanRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const heapSearchInput = makeParamInput('valor Int32', '100', '74px');
-    heapSearchInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapScanBtn = makeSmallBtn('Scan', 'Busca Int32 na memória WASM');
     const heapRefineBtn = makeSmallBtn('Refinar', 'Filtra endereços encontrados');
     heapScanRow.append(heapSearchInput, heapScanBtn, heapRefineBtn);
@@ -2062,9 +2105,7 @@
     const heapWriteRow = document.createElement('div');
     Object.assign(heapWriteRow.style, { display: 'flex', gap: '4px', alignItems: 'center' });
     const heapAddrInput = makeParamInput('endereço (ex: 0x1040)', '', '90px');
-    heapAddrInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapNewValInput = makeParamInput('novo Int32', '9999', '66px');
-    heapNewValInput.addEventListener('keydown', (e) => e.stopPropagation());
     const heapWriteBtn = makeSmallBtn('Editar Mem', 'Escreve Int32 em HEAP32', '#4c1d95');
     heapWriteRow.append(heapAddrInput, heapNewValInput, heapWriteBtn);
 
@@ -2176,6 +2217,13 @@
     controlsRight.append(logBtn, resetBtn);
     telemetryBox.append(statsText, controlsRight);
 
+    const metaFooter = document.createElement('div');
+    metaFooter.style.fontSize = '9px';
+    metaFooter.style.color = '#8b949e';
+    metaFooter.style.fontFamily = 'monospace';
+    metaFooter.style.textAlign = 'center';
+    metaFooter.textContent = `last-update: ${localMeta.lastUpdate} • mod: #${localMeta.modifiedCount}`;
+
     const hint = document.createElement('div');
     hint.textContent = 'Menu: Alt+Shift+H • Guia: Alt+Shift+G • Char: Alt+Shift+C';
     Object.assign(hint.style, {
@@ -2203,11 +2251,18 @@
       extrasToggleBtn.btn,
       extrasBox,
       telemetryBox,
+      metaFooter,
       hint
     );
 
     root.append(panel, tabBtn);
     stage.appendChild(root);
+
+    const refreshMetaFooter = () => {
+      if (metaFooter) {
+        metaFooter.textContent = `last-update: ${localMeta.lastUpdate} • mod: #${localMeta.modifiedCount}`;
+      }
+    };
 
     const styleBtnState = (el, isOn, activeBg, activeBorder) => {
       el.style.background = isOn ? activeBg : '#21262d';
@@ -2221,6 +2276,7 @@
       logBtn.textContent = logEnabled ? 'LOG:ON' : 'LOG:OFF';
       logBtn.style.background = logEnabled ? '#0e7490' : '#21262d';
       logBtn.style.borderColor = logEnabled ? '#22d3ee' : 'rgba(255,255,255,0.16)';
+      refreshMetaFooter();
     };
 
     const syncTopCollapseOffset = () => {
@@ -2284,6 +2340,7 @@
       }
       syncPointerLoop();
       applyPointerPolicy(true);
+      touchLocalMeta('pointer_mode');
       syncUi();
     };
 
@@ -2302,6 +2359,7 @@
       if (pointerMode === 'FIXED' && muAutoOn) {
         dispatchPointerAt(fixedX, fixedY);
       }
+      touchLocalMeta('grab_pointer');
       logDbg(`Coordenada capturada: (${fixedX}, ${fixedY})`, { force: true });
       syncUi();
       return { x: fixedX, y: fixedY };
@@ -2345,6 +2403,7 @@
 
     const reloadMenu = ({ keepState = true } = {}) => {
       const snap = keepState ? snapshotState() : null;
+      touchLocalMeta('reload_menu');
       mountMenu(snap);
     };
 
@@ -2402,6 +2461,7 @@
       e.stopPropagation();
       if (lastDropSeen && typeof lastDropSeen.type === 'number') {
         blockedDropTypes.add(lastDropSeen.type);
+        touchLocalMeta('block_type');
         if (dropStatusEl) {
           dropStatusEl.textContent = `Bloqueado type=${lastDropSeen.type} (total=${blockedDropTypes.size})`;
         }
@@ -2413,6 +2473,7 @@
     strictModeBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       strictFilterMode = !strictFilterMode;
+      touchLocalMeta('strict_mode');
       syncUi();
     });
 
@@ -2420,15 +2481,18 @@
     customTypesInput.addEventListener('change', () => {
       customTypesCsv = String(customTypesInput.value || '463').trim();
       customTypesInput.value = customTypesCsv;
+      touchLocalMeta('custom_types');
     });
     distInput.addEventListener('change', () => {
       maxCollectDistance = Math.max(1, Math.min(60, Number(distInput.value) || 12));
       distInput.value = String(maxCollectDistance);
+      touchLocalMeta('max_distance');
       syncUi();
     });
     ppsGuardInput.addEventListener('change', () => {
       maxSafeSpacePps = Math.max(0, Math.min(100, Number(ppsGuardInput.value) || 0));
       ppsGuardInput.value = String(maxSafeSpacePps);
+      touchLocalMeta('max_pps');
       syncUi();
     });
     ptrRow.btn.addEventListener('click', (e) => { e.stopPropagation(); cyclePointerMode(); });
@@ -2548,6 +2612,7 @@
       try {
         localStorage.removeItem('mu97k-hwid');
         editCount++;
+        touchLocalMeta('reset_hwid');
         logDbg('localStorage mu97k-hwid removido.', { force: true });
         inspectGapsAndState();
         refreshCharHud();
@@ -2574,6 +2639,7 @@
       try {
         localStorage.setItem(k, String(stValInput.value || ''));
         editCount++;
+        touchLocalMeta('storage_edit');
         logDbg(`localStorage.setItem("${k}", "${stValInput.value}")`, { force: true });
         inspectGapsAndState();
         refreshCharHud();
@@ -2638,6 +2704,7 @@
       if (pointerMode === 'FIXED' && muAutoOn) {
         dispatchPointerAt(fixedX, fixedY);
       }
+      touchLocalMeta('coords_change');
       syncUi();
     };
 
@@ -2674,10 +2741,14 @@
       const val = Math.max(30, Number(intervalInput.value) || 180);
       CONFIG.spaceIntervalMs = val;
       intervalInput.value = String(val);
+      touchLocalMeta('interval_change');
       if (spaceOn) setAutoSpace(true);
     });
 
     const onKeyDown = (e) => {
+      if (isEditableElement(e.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
       if (e.code === 'Escape' && guideModalOpen) {
         setGuideModalOpen(false);
         return;
@@ -2719,6 +2790,8 @@
       space: setAutoSpace,
       sendChat: sendChatMessage,
       chatHistory: () => chatHistory.slice(),
+      lastUpdate: () => localMeta.lastUpdate,
+      meta: () => ({ ...localMeta }),
       pulseSpace: () => emitSingleSpaceKey(CONFIG.spaceHoldMs, true),
       setStrictFilter: (v) => {
         strictFilterMode = !!v;
