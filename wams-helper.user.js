@@ -6,7 +6,7 @@
 // @author       KSeven
 // @homepageURL  https://ksevendev.github.io/ksevendev/
 // @supportURL   https://ksevendev.github.io/ksevendev/
-// @icon         https://raw.githubusercontent.com/ksevendev/ksevendev/master/icon.png
+// @icon         https://raw.githubusercontent.com/ksevendev/ksevendev/master/icon.ico
 // @match        https://muonline.digitalsplace.com/client/*
 // @updateURL    https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
 // @downloadURL  https://raw.githubusercontent.com/ksevendev/ksevendev/master/wams-helper.user.js
