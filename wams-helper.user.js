@@ -790,7 +790,7 @@
 
       if (stringToNewUtf8) {
         extraCallCount++;
-        const ptr = stringToNewUtf8(String(strVal || ''));
+        const ptr = stringToNewUTF8(String(strVal || ''));
         try {
           const res = fn(ptr);
           logDbg(`${fnName}("${strVal}") -> ${res}`, { force: true });
@@ -1956,7 +1956,7 @@
       }, 900);
     };
 
-    // --- Janela Blank Auxiliar do MENU TOTAL ---
+    // --- Janela Blank Auxiliar do MENU TOTAL (sem embutir o bloco CHAR) ---
     const stopMainMenuBlankWatcher = () => {
       if (mainMenuBlankWatchTimerId) {
         clearInterval(mainMenuBlankWatchTimerId);
@@ -2013,7 +2013,7 @@
         return;
       }
 
-      const w = window.open('about:blank', 'k7_wams_blank_menu', 'width=350,height=540,left=1200,top=390,resizable=yes,scrollbars=yes');
+      const w = window.open('about:blank', 'k7_wams_blank_menu', 'width=340,height=470,left=1200,top=40,resizable=yes,scrollbars=yes');
       if (!w) {
         mainMenuInBlank = false;
         root.style.display = 'flex';
@@ -2029,7 +2029,7 @@
         .join('');
 
       w.document.open();
-      w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS — MENU TOTAL</title><style>
+      w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS — MENU</title><style>
         body{margin:0;padding:10px;background:#161b22;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;display:flex;flex-direction:column;gap:7px;}
         .top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:6px;font-weight:800;color:#8b949e;font-size:11px;}
         .top strong{color:#e6edf3;}
@@ -2047,7 +2047,7 @@
         .foot{font-family:monospace;font-size:9.5px;color:#8b949e;text-align:center;}
       </style></head><body>
         <div class="top">
-          <strong>7WAMS MENU (BLANK)</strong>
+          <strong>7WAMS MENU</strong>
           <div style="display:flex;gap:4px;">
             <button id="mReturnGame" title="Trazer o menu de volta para a tela do jogo">Na Tela</button>
             <button id="mFocusGame" title="Devolver foco para o jogo">Foco Jogo</button>
@@ -2083,7 +2083,7 @@
           <button id="mChatBtn">Chat</button>
         </div>
         <div class="row2">
-          <button id="mCharBtn">HUD CHAR</button>
+          <button id="mCharBtn">CHAR (Tela)</button>
           <button id="mGuideBtn">GUIA JSON</button>
         </div>
         <div id="mStatsLine" class="foot">SP:0 AU:0 EX:0</div>
