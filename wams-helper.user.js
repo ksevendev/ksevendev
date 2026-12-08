@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         7WAMS Menu Helper
 // @namespace    k7.wams.helper
-// @version      2.0
+// @version      2.1
 // @description  Menu flutuante retrátil no topo com chat seguro via Enter/input, histórico por setas ↑/↓, filtro de drops, Guia JSON e HUD
 // @author       KSeven
 // @homepageURL  https://ksevendev.github.io/ksevendev/
@@ -98,11 +98,20 @@
     BURST: { label: 'Rajada', intervalMs: 180, holdMs: 40, filterTypes: null }
   };
 
+  // Perfis de peso para auxílio inteligente de distribuição por classe (STR, AGI, VIT, ENE)
+  const CLASS_STAT_PRESETS = {
+    DW: { label: 'DW / Soul Master', weights: { str: 0.05, agi: 0.35, vit: 0.05, ene: 0.55 }, hint: 'Foco em Energia (dano mágico/mana) e Agilidade (velocidade/defesa).' },
+    DK: { label: 'DK / Blade Knight', weights: { str: 0.42, agi: 0.33, vit: 0.10, ene: 0.15 }, hint: 'Foco em Força e Agilidade com Energia para combo/skill.' },
+    FE: { label: 'FE / Muse Elf', weights: { str: 0.10, agi: 0.60, vit: 0.05, ene: 0.25 }, hint: 'Foco em Agilidade (ataque/velocidade) e Energia (buffs).' },
+    MG: { label: 'Magic Gladiator', weights: { str: 0.25, agi: 0.35, vit: 0.05, ene: 0.35 }, hint: 'Equilíbrio entre Energia/Força e Agilidade para Evil Spirit/Power Slash.' },
+    DL: { label: 'Dark Lord', weights: { str: 0.25, agi: 0.30, vit: 0.10, ene: 0.35 }, hint: 'Equilíbrio entre Energia, Agilidade e Força.' }
+  };
+
   const FALLBACK_GUIDE_JSON = {
     title: '7WAMS Control — Guia Operacional & Log de Coleta',
     version: '2.0',
     updatedAt: localMeta.lastUpdate,
-    notice: 'Chat seguro via Enter/input sem chamada direta arriscada a _mu_chat, com histórico por setas ↑ e ↓.',
+    notice: 'HUD do Personagem com Resets, Level, Stats, atalho /reset, /reset auto <str> <agi> <vit> <ene> e distribuição inteligente por classe.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
@@ -112,16 +121,17 @@
           { key: 'Alt + Shift + A', desc: 'Ativar/Desativar apenas MuAuto' },
           { key: 'Alt + Shift + S', desc: 'Ativar/Desativar apenas Auto-Space' },
           { key: 'Alt + Shift + P', desc: 'Capturar posição atual do ponteiro para X e Y' },
-          { key: 'Alt + Shift + C', desc: 'Abrir/Fechar HUD do Personagem na tela' },
+          { key: 'Alt + Shift + C', desc: 'Abrir/Fechar HUD do Personagem & Build na tela' },
           { key: 'Alt + Shift + G', desc: 'Abrir/Fechar este Modal de Guia (GitHub JSON)' },
           { key: 'Alt + Shift + R', desc: 'Recarregar menu sem F5 mantendo estado' }
         ]
       },
       {
-        heading: 'Chat & Macro por Setas',
+        heading: 'Reset & Distribuição Inteligente (HUD CHAR)',
         items: [
-          { key: '↑ / ↓ no campo Chat', desc: 'Navega entre as últimas mensagens/comandos enviados (ex: /info).' },
-          { key: 'Enter no campo Chat', desc: 'Envia a mensagem com segurança e grava no histórico.' }
+          { key: '/reset', desc: 'Envia o comando de reset simples no chat do jogo.' },
+          { key: '/reset auto 1 2 3 4', desc: 'Envia /reset auto com os 4 valores na ordem: STR AGI VIT ENE.' },
+          { key: 'Sugerir + Aplicar', desc: 'Calcula os pontos disponíveis com base na classe e envia /str, /agi, /vit e /ene.' }
         ]
       }
     ]
@@ -222,9 +232,25 @@
     let heapResultEl = null;
     let lastHeapHits = [];
 
+    // Estado de progressão e build do personagem capturado via rede/HUD
+    const charBuildState = {
+      level: preservedState?.charBuildState?.level ?? null,
+      resets: preservedState?.charBuildState?.resets ?? null,
+      points: preservedState?.charBuildState?.points ?? 0,
+      str: preservedState?.charBuildState?.str ?? null,
+      agi: preservedState?.charBuildState?.agi ?? null,
+      vit: preservedState?.charBuildState?.vit ?? null,
+      ene: preservedState?.charBuildState?.ene ?? null,
+      charClass: preservedState?.charBuildState?.charClass || 'DW',
+      distStr: preservedState?.charBuildState?.distStr ?? 0,
+      distAgi: preservedState?.charBuildState?.distAgi ?? 0,
+      distVit: preservedState?.charBuildState?.distVit ?? 0,
+      distEne: preservedState?.charBuildState?.distEne ?? 0
+    };
+
     const chatHistory = Array.isArray(preservedState?.chatHistory) && preservedState.chatHistory.length
       ? preservedState.chatHistory.slice()
-      : ['/info'];
+      : ['/info', '/reset'];
     let chatHistoryIndex = chatHistory.length;
 
     let spaceTimerId = null;
@@ -389,12 +415,66 @@
       renderCollectedLog();
     };
 
+    let syncCharHudBuildFields = () => {};
+
     const parseNetLine = (line) => {
       if (typeof line !== 'string' || !line.includes('NET:')) return;
 
       const pm = /(?:player|my|char)\s+pos=\((\d+),(\d+)\)/i.exec(line);
       if (pm) {
         playerPos = { x: Number(pm[1]), y: Number(pm[2]) };
+      }
+
+      // Captura LevelUp: F3/05 LevelUp lvl=289 pts=1440 HP=...
+      if (line.includes('LevelUp')) {
+        const lm = /lvl=(\d+)\s+pts=(\d+)/i.exec(line);
+        if (lm) {
+          charBuildState.level = Number(lm[1]);
+          charBuildState.points = Number(lm[2]);
+          syncCharHudBuildFields();
+          refreshCharHud();
+        }
+      }
+
+      // Captura Stats/Pontos se o log exibir str/agi/vit/ene/pts/reset
+      const statsRegex = /\b(?:lvl|level)[=:\s]+(\d+)/i.exec(line);
+      if (statsRegex) charBuildState.level = Number(statsRegex[1]);
+
+      const ptsRegex = /\b(?:pts|points|pontos)[=:\s]+(\d+)/i.exec(line);
+      if (ptsRegex) {
+        charBuildState.points = Number(ptsRegex[1]);
+        syncCharHudBuildFields();
+      }
+
+      const rstRegex = /\b(?:resets?|rr)[=:\s]+(\d+)/i.exec(line);
+      if (rstRegex) charBuildState.resets = Number(rstRegex[1]);
+
+      const strM = /\bstr[=:\s]+(\d+)/i.exec(line);
+      const agiM = /\bagi[=:\s]+(\d+)/i.exec(line);
+      const vitM = /\bvit[=:\s]+(\d+)/i.exec(line);
+      const eneM = /\bene[=:\s]+(\d+)/i.exec(line);
+      if (strM || agiM || vitM || eneM) {
+        if (strM) charBuildState.str = Number(strM[1]);
+        if (agiM) charBuildState.agi = Number(agiM[1]);
+        if (vitM) charBuildState.vit = Number(vitM[1]);
+        if (eneM) charBuildState.ene = Number(eneM[1]);
+      }
+
+      // Captura mensagens Notice (0x0D) que tragam Reset/Level/Pontos (ex: resposta de /info ou /reset)
+      if (line.includes('0x0D Notice')) {
+        const msgM = /msg='([^']+)'/.exec(line);
+        if (msgM && msgM[1]) {
+          const txt = msgM[1];
+          const rNotice = /resets?[:\s]+(\d+)/i.exec(txt);
+          const lNotice = /(?:level|lvl|nv)[:\s]+(\d+)/i.exec(txt);
+          const pNotice = /(?:pontos|points|pts)[:\s]+(\d+)/i.exec(txt);
+          if (rNotice) charBuildState.resets = Number(rNotice[1]);
+          if (lNotice) charBuildState.level = Number(lNotice[1]);
+          if (pNotice) {
+            charBuildState.points = Number(pNotice[1]);
+            syncCharHudBuildFields();
+          }
+        }
       }
 
       if (line.includes('0x20 item[')) {
@@ -731,6 +811,17 @@
       return true;
     };
 
+    // Envia vários comandos de chat em fila com intervalo seguro (evita flood/sobreposição)
+    const sendChatSequence = (commands, gapMs = 340) => {
+      const list = Array.isArray(commands) ? commands.filter((c) => String(c || '').trim()) : [];
+      if (!list.length) return;
+      list.forEach((cmd, idx) => {
+        setTimeout(() => {
+          sendChatMessage(cmd);
+        }, idx * gapMs);
+      });
+    };
+
     const getCharacterInfo = () => {
       const mod = getModule();
       const gw = getGameWindow();
@@ -769,6 +860,7 @@
       return {
         raw,
         ...parsed,
+        ...charBuildState,
         autoWasm,
         sceneFlag,
         hwid,
@@ -880,7 +972,9 @@
 
       const summary = [
         `last-update: ${localMeta.lastUpdate} | modified: #${localMeta.modifiedCount} (${localMeta.lastReason})`,
-        `char:"${info.char || '-'}" acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
+        `char:"${info.char || '-'}" lvl:${info.level ?? '-'} rst:${info.resets ?? '-'} pts:${info.points ?? 0}`,
+        `stats: STR=${info.str ?? '-'} AGI=${info.agi ?? '-'} VIT=${info.vit ?? '-'} ENE=${info.ene ?? '-'}`,
+        `acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
         `rt:${info.runtime} autoWasm:${info.autoWasm ?? 'n/a'} sceneFlag:${info.sceneFlag ?? 'n/a'} clock:${clockScale}x`,
         `perfil:${spaceProfile} modo:${strictFilterMode ? 'ESTRITO' : 'LIVRE'} spacePPS:${getCurrentSpacePps()}/${maxSafeSpacePps} (flt:${spaceSkippedFilter})`,
         `drops (0x20): ${topTypes || 'nenhum'}`,
@@ -1160,6 +1254,7 @@
       syncUi();
     };
 
+    // --- HUD Flutuante Completo do Personagem, Resets, Level, Stats e Distribuição ---
     const charHudEl = document.createElement('div');
     charHudEl.id = 'k7CharHud';
     Object.assign(charHudEl.style, {
@@ -1167,20 +1262,22 @@
       top: '16px',
       left: '16px',
       zIndex: '2147483646',
-      minWidth: '220px',
-      maxWidth: '310px',
+      minWidth: '264px',
+      maxWidth: '330px',
+      maxHeight: '88vh',
+      overflowY: 'auto',
       padding: '10px 12px',
       borderRadius: '10px',
-      background: 'rgba(13, 17, 23, 0.92)',
+      background: 'rgba(13, 17, 23, 0.94)',
       backdropFilter: 'blur(8px)',
       border: '1px solid rgba(56, 189, 248, 0.35)',
       color: '#e6edf3',
       fontFamily: 'system-ui, -apple-system, Segoe UI, Roboto, sans-serif',
       fontSize: '11px',
-      boxShadow: '0 8px 24px rgba(0,0,0,0.55)',
+      boxShadow: '0 8px 24px rgba(0,0,0,0.6)',
       display: charHudOpen ? 'flex' : 'none',
       flexDirection: 'column',
-      gap: '6px',
+      gap: '7px',
       userSelect: 'none'
     });
 
@@ -1197,7 +1294,26 @@
       letterSpacing: '0.6px'
     });
     const hudTitle = document.createElement('span');
-    hudTitle.textContent = 'PERSONAGEM & SESSÃO';
+    hudTitle.textContent = 'PERSONAGEM, RESET & STATS';
+
+    const hudTopRight = document.createElement('div');
+    Object.assign(hudTopRight.style, { display: 'flex', gap: '4px', alignItems: 'center' });
+
+    const hudInfoCmdBtn = document.createElement('button');
+    hudInfoCmdBtn.type = 'button';
+    hudInfoCmdBtn.textContent = '/info';
+    hudInfoCmdBtn.title = 'Enviar /info no chat para atualizar Level/Resets/Pontos';
+    Object.assign(hudInfoCmdBtn.style, {
+      padding: '1px 6px',
+      borderRadius: '4px',
+      border: '1px solid rgba(56, 189, 248, 0.45)',
+      background: '#083344',
+      color: '#67e8f9',
+      fontSize: '9.5px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
     const hudCloseBtn = document.createElement('button');
     hudCloseBtn.type = 'button';
     hudCloseBtn.textContent = '✕';
@@ -1209,12 +1325,14 @@
       fontSize: '12px',
       padding: '0 2px'
     });
-    hudHeader.append(hudTitle, hudCloseBtn);
+
+    hudTopRight.append(hudInfoCmdBtn, hudCloseBtn);
+    hudHeader.append(hudTitle, hudTopRight);
 
     const hudBody = document.createElement('div');
     Object.assign(hudBody.style, {
       display: 'grid',
-      gridTemplateColumns: '80px 1fr',
+      gridTemplateColumns: '82px 1fr',
       gap: '3px 6px',
       fontFamily: 'monospace',
       fontSize: '10.5px',
@@ -1233,32 +1351,340 @@
     };
 
     const hudCharVal = makeHudRow('Personagem:');
-    const hudAccVal = makeHudRow('Conta:');
-    const hudMapVal = makeHudRow('Mapa:');
-    const hudSceneVal = makeHudRow('Cena:');
+    const hudLvlRstVal = makeHudRow('Level / Rst:');
+    const hudPtsVal = makeHudRow('Pts Disp.:');
+    const hudStatsVal = makeHudRow('Stats:');
+    const hudMapVal = makeHudRow('Mapa / Cena:');
     const hudDropVal = makeHudRow('Último Drop:');
-    const hudSlotVal = makeHudRow('Slot/Dist:');
     const hudAutoVal = makeHudRow('MuAuto/WASM:');
     const hudNetVal = makeHudRow('Rede/Clock:');
-    const hudHwidVal = makeHudRow('HWID:');
 
-    charHudEl.append(hudHeader, hudBody);
+    // --- Seção de Reset & Distribuição Inteligente no HUD ---
+    const buildBox = document.createElement('div');
+    Object.assign(buildBox.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '5px',
+      padding: '7px 8px',
+      borderRadius: '8px',
+      background: 'rgba(15, 23, 42, 0.85)',
+      border: '1px solid rgba(56, 189, 248, 0.22)'
+    });
+
+    const buildTitle = document.createElement('div');
+    buildTitle.textContent = 'RESET & DISTRIBUIÇÃO INTELIGENTE';
+    Object.assign(buildTitle.style, {
+      fontSize: '9.5px',
+      fontWeight: '800',
+      color: '#7dd3fc',
+      letterSpacing: '0.5px'
+    });
+
+    const classRow = document.createElement('div');
+    Object.assign(classRow.style, {
+      display: 'flex',
+      gap: '4px',
+      alignItems: 'center'
+    });
+
+    const classSelect = document.createElement('select');
+    Object.assign(classSelect.style, {
+      flex: '1',
+      padding: '3px 5px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#090c10',
+      color: '#e6edf3',
+      fontSize: '10px'
+    });
+    Object.entries(CLASS_STAT_PRESETS).forEach(([k, v]) => {
+      const opt = document.createElement('option');
+      opt.value = k;
+      opt.textContent = v.label;
+      classSelect.appendChild(opt);
+    });
+    classSelect.value = charBuildState.charClass;
+
+    const ptsManualInput = document.createElement('input');
+    ptsManualInput.type = 'number';
+    ptsManualInput.min = '0';
+    ptsManualInput.max = '999999';
+    ptsManualInput.placeholder = 'Pts';
+    ptsManualInput.title = 'Pontos disponíveis atuais (atualiza automático no LevelUp/info ou edite aqui)';
+    ptsManualInput.value = String(charBuildState.points || 0);
+    Object.assign(ptsManualInput.style, {
+      width: '62px',
+      padding: '3px 5px',
+      borderRadius: '5px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#090c10',
+      color: '#fde68a',
+      fontSize: '10px',
+      fontFamily: 'monospace',
+      textAlign: 'right'
+    });
+    ptsManualInput.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    ptsManualInput.addEventListener('click', (ev) => { ev.stopPropagation(); ptsManualInput.focus(); });
+
+    const suggestBtn = document.createElement('button');
+    suggestBtn.type = 'button';
+    suggestBtn.textContent = 'Sugerir';
+    suggestBtn.title = 'Calcula distribuição recomendada para a classe com base nos pontos disponíveis';
+    Object.assign(suggestBtn.style, {
+      padding: '3px 7px',
+      borderRadius: '5px',
+      border: '1px solid rgba(56, 189, 248, 0.45)',
+      background: '#0c4a6e',
+      color: '#bae6fd',
+      fontSize: '9.5px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    classRow.append(classSelect, ptsManualInput, suggestBtn);
+
+    const makeStatInput = (labelTxt, val) => {
+      const wrap = document.createElement('div');
+      Object.assign(wrap.style, {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '2px'
+      });
+      const lbl = document.createElement('span');
+      lbl.textContent = labelTxt;
+      lbl.style.fontSize = '9px';
+      lbl.style.color = '#94a3b8';
+      lbl.style.fontFamily = 'monospace';
+      lbl.style.textAlign = 'center';
+
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.min = '0';
+      inp.max = '65535';
+      inp.value = String(val || 0);
+      Object.assign(inp.style, {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '3px 4px',
+        borderRadius: '4px',
+        border: '1px solid rgba(255,255,255,0.2)',
+        background: '#090c10',
+        color: '#e6edf3',
+        fontSize: '10px',
+        fontFamily: 'monospace',
+        textAlign: 'center'
+      });
+      inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      inp.addEventListener('click', (ev) => { ev.stopPropagation(); inp.focus(); });
+      wrap.append(lbl, inp);
+      return { wrap, inp };
+    };
+
+    const statsGrid = document.createElement('div');
+    Object.assign(statsGrid.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(4, 1fr)',
+      gap: '4px'
+    });
+
+    const strField = makeStatInput('1.STR', charBuildState.distStr);
+    const agiField = makeStatInput('2.AGI', charBuildState.distAgi);
+    const vitField = makeStatInput('3.VIT', charBuildState.distVit);
+    const eneField = makeStatInput('4.ENE', charBuildState.distEne);
+    statsGrid.append(strField.wrap, agiField.wrap, vitField.wrap, eneField.wrap);
+
+    const classHintEl = document.createElement('div');
+    Object.assign(classHintEl.style, {
+      fontSize: '9px',
+      color: '#94a3b8',
+      lineHeight: '1.3'
+    });
+    classHintEl.textContent = CLASS_STAT_PRESETS[charBuildState.charClass].hint;
+
+    const resetBtnGrid = document.createElement('div');
+    Object.assign(resetBtnGrid.style, {
+      display: 'grid',
+      gridTemplateColumns: '1fr 1.35fr',
+      gap: '4px'
+    });
+
+    const resetSimpleBtn = document.createElement('button');
+    resetSimpleBtn.type = 'button';
+    resetSimpleBtn.textContent = '/reset';
+    resetSimpleBtn.title = 'Envia /reset no chat';
+    Object.assign(resetSimpleBtn.style, {
+      padding: '4px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(251, 146, 60, 0.45)',
+      background: '#431407',
+      color: '#fdba74',
+      fontSize: '10px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    const resetAutoBtn = document.createElement('button');
+    resetAutoBtn.type = 'button';
+    resetAutoBtn.textContent = '/reset auto (1 2 3 4)';
+    resetAutoBtn.title = 'Envia /reset auto <str> <agi> <vit> <ene> no chat';
+    Object.assign(resetAutoBtn.style, {
+      padding: '4px 6px',
+      borderRadius: '5px',
+      border: '1px solid rgba(52, 211, 153, 0.45)',
+      background: '#064e3b',
+      color: '#a7f3d0',
+      fontSize: '10px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    resetBtnGrid.append(resetSimpleBtn, resetAutoBtn);
+
+    const applyStatsBtn = document.createElement('button');
+    applyStatsBtn.type = 'button';
+    applyStatsBtn.textContent = 'Distribuir (/str /agi /vit /ene)';
+    applyStatsBtn.title = 'Envia /str, /agi, /vit e /ene no chat com os valores preenchidos acima';
+    Object.assign(applyStatsBtn.style, {
+      padding: '5px 8px',
+      borderRadius: '5px',
+      border: '1px solid rgba(129, 140, 248, 0.45)',
+      background: '#312e81',
+      color: '#e0e7ff',
+      fontSize: '10px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    buildBox.append(buildTitle, classRow, statsGrid, classHintEl, resetBtnGrid, applyStatsBtn);
+    charHudEl.append(hudHeader, hudBody, buildBox);
     stage.appendChild(charHudEl);
+
+    const readBuildInputs = () => {
+      charBuildState.charClass = classSelect.value in CLASS_STAT_PRESETS ? classSelect.value : 'DW';
+      charBuildState.points = Math.max(0, Number(ptsManualInput.value) || 0);
+      charBuildState.distStr = Math.max(0, Number(strField.inp.value) || 0);
+      charBuildState.distAgi = Math.max(0, Number(agiField.inp.value) || 0);
+      charBuildState.distVit = Math.max(0, Number(vitField.inp.value) || 0);
+      charBuildState.distEne = Math.max(0, Number(eneField.inp.value) || 0);
+      return charBuildState;
+    };
+
+    syncCharHudBuildFields = () => {
+      ptsManualInput.value = String(charBuildState.points || 0);
+      strField.inp.value = String(charBuildState.distStr || 0);
+      agiField.inp.value = String(charBuildState.distAgi || 0);
+      vitField.inp.value = String(charBuildState.distVit || 0);
+      eneField.inp.value = String(charBuildState.distEne || 0);
+      const preset = CLASS_STAT_PRESETS[charBuildState.charClass] || CLASS_STAT_PRESETS.DW;
+      classHintEl.textContent = preset.hint;
+    };
+
+    const suggestSmartDistribution = () => {
+      const st = readBuildInputs();
+      const totalPts = Math.max(0, Number(st.points) || 0);
+      const preset = CLASS_STAT_PRESETS[st.charClass] || CLASS_STAT_PRESETS.DW;
+      classHintEl.textContent = preset.hint;
+
+      if (totalPts <= 0) {
+        classHintEl.textContent = 'Informe os Pts Disp. acima (ou envie /info) para calcular a distribuição.';
+        return;
+      }
+
+      const w = preset.weights;
+      const s = Math.floor(totalPts * w.str);
+      const a = Math.floor(totalPts * w.agi);
+      const v = Math.floor(totalPts * w.vit);
+      const used = s + a + v;
+      const e = Math.max(0, totalPts - used);
+
+      charBuildState.distStr = s;
+      charBuildState.distAgi = a;
+      charBuildState.distVit = v;
+      charBuildState.distEne = e;
+      syncCharHudBuildFields();
+      touchLocalMeta('smart_dist_suggest');
+      classHintEl.textContent = `Sugestão (${preset.label}): STR ${s} | AGI ${a} | VIT ${v} | ENE ${e}`;
+    };
+
+    classSelect.addEventListener('change', (e) => {
+      e.stopPropagation();
+      readBuildInputs();
+      const preset = CLASS_STAT_PRESETS[charBuildState.charClass] || CLASS_STAT_PRESETS.DW;
+      classHintEl.textContent = preset.hint;
+      if (charBuildState.points > 0) suggestSmartDistribution();
+    });
+
+    ptsManualInput.addEventListener('change', () => {
+      readBuildInputs();
+      refreshCharHud();
+    });
+
+    [strField.inp, agiField.inp, vitField.inp, eneField.inp].forEach((inp) => {
+      inp.addEventListener('change', () => readBuildInputs());
+    });
+
+    suggestBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      suggestSmartDistribution();
+    });
+
+    hudInfoCmdBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sendChatMessage('/info');
+    });
+
+    resetSimpleBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      sendChatMessage('/reset');
+      touchLocalMeta('cmd_reset');
+    });
+
+    resetAutoBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const st = readBuildInputs();
+      const cmd = `/reset auto ${st.distStr} ${st.distAgi} ${st.distVit} ${st.distEne}`;
+      if (typeof chatInput !== 'undefined' && chatInput) {
+        chatInput.value = cmd;
+      }
+      sendChatMessage(cmd);
+      touchLocalMeta('cmd_reset_auto');
+    });
+
+    applyStatsBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const st = readBuildInputs();
+      const cmds = [];
+      if (st.distStr > 0) cmds.push(`/str ${st.distStr}`);
+      if (st.distAgi > 0) cmds.push(`/agi ${st.distAgi}`);
+      if (st.distVit > 0) cmds.push(`/vit ${st.distVit}`);
+      if (st.distEne > 0) cmds.push(`/ene ${st.distEne}`);
+
+      if (!cmds.length) {
+        classHintEl.textContent = 'Preencha ao menos 1 atributo acima de 0 para distribuir.';
+        return;
+      }
+
+      sendChatSequence(cmds, 340);
+      const spent = st.distStr + st.distAgi + st.distVit + st.distEne;
+      if (charBuildState.points >= spent) {
+        charBuildState.points -= spent;
+        ptsManualInput.value = String(charBuildState.points);
+      }
+      touchLocalMeta('apply_stats_cmds');
+      classHintEl.textContent = `Enviando: ${cmds.join(' -> ')}`;
+    });
 
     const refreshCharHud = () => {
       if (!charHudOpen) return;
       const info = getCharacterInfo();
-      const d = lastDropSeen ? (computeDistance(lastDropSeen.x, lastDropSeen.y) ?? 'n/d') : 'n/d';
-      hudCharVal.textContent = info.char || '(não logado)';
-      hudAccVal.textContent = info.account || '-';
-      hudMapVal.textContent = info.map || '-';
-      hudSceneVal.textContent = `${info.scene || '-'} (flag=${info.sceneFlag ?? '-'})`;
+      hudCharVal.textContent = `${info.char || '(não logado)'}${info.account ? ` (${info.account})` : ''}`;
+      hudLvlRstVal.textContent = `Lvl: ${info.level ?? '-'} | Resets: ${info.resets ?? '-'}`;
+      hudPtsVal.textContent = `${info.points ?? 0} pts`;
+      hudStatsVal.textContent = `S:${info.str ?? '-'} A:${info.agi ?? '-'} V:${info.vit ?? '-'} E:${info.ene ?? '-'}`;
+      hudMapVal.textContent = `Map:${info.map || '-'} | Scene:${info.scene || '-'}`;
       hudDropVal.textContent = lastMatchedDropInfo;
-      hudSlotVal.textContent = `${lastSlotSeen} | dist=${d === 'n/d' ? 'n/d' : `${d}t`}`;
       hudAutoVal.textContent = `UI=${muAutoOn ? 'ON' : 'OFF'} | WASM=${info.autoWasm ?? '-'}`;
       hudNetVal.textContent = `TX:${info.tx} RX:${info.rx} (${info.pps} pps) | ${info.clockScale}x`;
-      hudHwidVal.textContent = info.hwid ? `${info.hwid.slice(0, 17)}...` : '(vazio)';
-      hudHwidVal.title = info.hwid || '';
     };
 
     const setCharHudOpen = (open) => {
@@ -1269,6 +1695,7 @@
         charHudTimerId = null;
       }
       if (charHudOpen) {
+        syncCharHudBuildFields();
         refreshCharHud();
         charHudTimerId = setInterval(refreshCharHud, CONFIG.charHudRefreshMs);
       }
@@ -1391,7 +1818,7 @@
         fontFamily: 'monospace'
       });
       ctxBanner.textContent =
-        `Fonte: ${sourceTag} | Last-Update: ${localMeta.lastUpdate} (#${localMeta.modifiedCount}) | Char: ${charInfo.char || 'N/A'} | Mapa: ${charInfo.map || 'N/A'}`;
+        `Fonte: ${sourceTag} | Last-Update: ${localMeta.lastUpdate} (#${localMeta.modifiedCount}) | Char: ${charInfo.char || 'N/A'} | Lvl: ${charInfo.level ?? '-'}`;
       modalContent.appendChild(ctxBanner);
 
       if (g.notice) {
@@ -1614,7 +2041,7 @@
     };
 
     const guideBtn = makeTopPill('GUIA', 'Abrir Modal de Guia (GitHub JSON) - Alt+Shift+G', '#1e3a8a', 'rgba(96,165,250,0.45)', '#93c5fd');
-    const charHudBtn = makeTopPill('CHAR', 'Exibir HUD do Personagem na tela - Alt+Shift+C', '#134e4a', 'rgba(45,212,191,0.45)', '#5eead4');
+    const charHudBtn = makeTopPill('CHAR', 'Exibir HUD do Personagem, Resets, Stats & Build - Alt+Shift+C', '#134e4a', 'rgba(45,212,191,0.45)', '#5eead4');
     const reloadBtn = makeTopPill('RELOAD', 'Atualizar menu sem F5 - Alt+Shift+R', '#083344', 'rgba(34,211,238,0.35)', '#67e8f9');
 
     topBtnGroup.append(guideBtn, charHudBtn, reloadBtn);
@@ -2029,7 +2456,7 @@
     const enterWorldBtn = makeSmallBtn('EnterWorld', '_mu_enter_world(1)');
     const minimapBtn = makeSmallBtn('Minimap', '_mu_minimap_toggle()');
     const flushMeshBtn = makeSmallBtn('MeshFlush', '_mu_mesh_flush()');
-    const identBtn = makeSmallBtn('Char Info', 'Lê _mu_ident() e exibe no HUD/Diagnóstico');
+    const identBtn = makeSmallBtn('Char & Build', 'Abre HUD do Personagem com Resets, Stats & Build');
     gGame.append(autoAtk1Btn, autoAtk0Btn, autoGetBtn, sceneFlagBtn, enterWorldBtn, minimapBtn, flushMeshBtn, identBtn);
 
     const secSrvChat = makeSecTitle('3. SERVIDOR & CHAT (↑/↓ MACRO & ENTER)');
@@ -2389,6 +2816,7 @@
       maxCollectDistance,
       blockedDropTypes: Array.from(blockedDropTypes),
       chatHistory: chatHistory.slice(),
+      charBuildState: { ...charBuildState },
       collapsed,
       logEnabled,
       extrasOpen,
@@ -2793,6 +3221,10 @@
       muAuto: setMuAuto,
       space: setAutoSpace,
       sendChat: sendChatMessage,
+      sendChatQueue: sendChatSequence,
+      resetCmd: () => sendChatMessage('/reset'),
+      resetAutoCmd: (s = 0, a = 0, v = 0, e = 0) => sendChatMessage(`/reset auto ${s} ${a} ${v} ${e}`),
+      suggestStats: suggestSmartDistribution,
       chatHistory: () => chatHistory.slice(),
       lastUpdate: () => localMeta.lastUpdate,
       meta: () => ({ ...localMeta }),
