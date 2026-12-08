@@ -140,13 +140,13 @@
     title: '7WAMS Control — Guia Operacional & Log de Coleta',
     version: '2.1',
     updatedAt: localMeta.lastUpdate,
-    notice: 'Menu total e CHAR HUD disponíveis na tela do jogo ou em janela Blank (about:blank) com retorno automático ao fechar.',
+    notice: 'Menu completo e CHAR HUD disponíveis na tela do jogo ou em janela Blank (about:blank) com retorno automático ao fechar.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
         items: [
           { key: 'Alt + Shift + H', desc: 'Mostrar ou ocultar o menu superior' },
-          { key: 'Alt + Shift + B', desc: 'Alternar Menu Total entre Tela do Jogo e Janela Blank' },
+          { key: 'Alt + Shift + B', desc: 'Alternar Menu Completo entre Tela do Jogo e Janela Blank' },
           { key: 'Alt + Shift + X', desc: 'Ativar/Desativar TUDO (MuAuto + Auto-Space)' },
           { key: 'Alt + Shift + A', desc: 'Ativar/Desativar apenas MuAuto' },
           { key: 'Alt + Shift + S', desc: 'Ativar/Desativar apenas Auto-Space' },
@@ -159,9 +159,9 @@
       {
         heading: 'Reset & Distribuição Inteligente (HUD CHAR)',
         items: [
-          { key: 'Tela / Blank', desc: 'Alterna o CHAR HUD ou o Menu Total entre a tela do jogo e uma janela about:blank auxiliar.' },
-          { key: '/reset & /reset auto 1 2 3 4', desc: 'Envia /reset ou /reset auto com os 4 valores (STR AGI VIT ENE) direto no chat.' },
-          { key: 'Sugerir & Distribuir', desc: 'Calcula pontos usando Classe × Resets × Pts Disp. e envia /str, /agi, /vit e /ene.' }
+          { key: 'Tela / Blank', desc: 'Alterna o CHAR HUD ou o Menu Completo entre a tela do jogo e uma janela about:blank auxiliar.' },
+          { key: '/reset & /reset auto 1 2 3 4', desc: 'Envia /reset ou /reset auto com os 4 valores dedicados (STR AGI VIT ENE) direto no chat.' },
+          { key: 'Sugerir & Distribuir', desc: 'Calcula pontos usando Classe × Resets × Pts Disp. e envia /str, /agi, /vit e /ene com delay ajustável.' }
         ]
       }
     ]
@@ -278,7 +278,12 @@
       distStr: preservedState?.charBuildState?.distStr ?? 0,
       distAgi: preservedState?.charBuildState?.distAgi ?? 0,
       distVit: preservedState?.charBuildState?.distVit ?? 0,
-      distEne: preservedState?.charBuildState?.distEne ?? 0
+      distEne: preservedState?.charBuildState?.distEne ?? 0,
+      autoResetStr: preservedState?.charBuildState?.autoResetStr ?? 0,
+      autoResetAgi: preservedState?.charBuildState?.autoResetAgi ?? 0,
+      autoResetVit: preservedState?.charBuildState?.autoResetVit ?? 0,
+      autoResetEne: preservedState?.charBuildState?.autoResetEne ?? 0,
+      statCmdDelayMs: Math.max(200, Number(preservedState?.charBuildState?.statCmdDelayMs) || 750)
     };
 
     const chatHistory = Array.isArray(preservedState?.chatHistory) && preservedState.chatHistory.length
@@ -295,6 +300,7 @@
     let mainMenuBlankWatchTimerId = null;
     let muAutoRetryTimerId = null;
     let remountTimerId = null;
+    const statQueueTimeouts = [];
     let blankPopupWin = null;
     let mainMenuBlankWin = null;
     let isDestroying = false;
@@ -790,7 +796,7 @@
 
       if (stringToNewUtf8) {
         extraCallCount++;
-        const ptr = stringToNewUTF8(String(strVal || ''));
+        const ptr = stringToNewUtf8(String(strVal || ''));
         try {
           const res = fn(ptr);
           logDbg(`${fnName}("${strVal}") -> ${res}`, { force: true });
@@ -903,9 +909,9 @@
                   target.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
                 }
               } catch (e) {}
-            }, 35);
+            }, 45);
           } catch (e) {}
-        }, 65);
+        }, 80);
       } catch (e) {}
 
       syncStatsUi();
@@ -913,13 +919,23 @@
       return true;
     };
 
-    const sendChatSequence = (commands, gapMs = 420) => {
+    const clearStatQueue = () => {
+      while (statQueueTimeouts.length) {
+        const id = statQueueTimeouts.pop();
+        clearTimeout(id);
+      }
+    };
+
+    const sendChatSequence = (commands, gapMs = 750) => {
+      clearStatQueue();
       const list = Array.isArray(commands) ? commands.filter((c) => String(c || '').trim()) : [];
       if (!list.length) return;
+      const safeGap = Math.max(200, Number(gapMs) || 750);
       list.forEach((cmd, idx) => {
-        setTimeout(() => {
-          sendChatMessage(cmd);
-        }, idx * gapMs);
+        const tId = setTimeout(() => {
+          if (!isDestroying) sendChatMessage(cmd);
+        }, idx * safeGap);
+        statQueueTimeouts.push(tId);
       });
     };
 
@@ -1096,6 +1112,7 @@
         `last-update: ${localMeta.lastUpdate} | modified: #${localMeta.modifiedCount} (${localMeta.lastReason})`,
         `char:"${info.char || '-'}" class:${info.charClass} lvl:${info.level ?? '-'} rst:${rstLabel} pts:${info.points ?? 0}`,
         `stats: STR=${info.str ?? '-'} AGI=${info.agi ?? '-'} VIT=${info.vit ?? '-'} ENE=${info.ene ?? '-'}`,
+        `auto-reset: ${info.autoResetStr} ${info.autoResetAgi} ${info.autoResetVit} ${info.autoResetEne} | delay:${info.statCmdDelayMs}ms`,
         `acc:"${info.account || '-'}" map:"${info.map || '-'}" scene:"${info.scene || '-'}"`,
         `rt:${info.runtime} autoWasm:${info.autoWasm ?? 'n/a'} sceneFlag:${info.sceneFlag ?? 'n/a'} clock:${clockScale}x`,
         `perfil:${spaceProfile} modo:${strictFilterMode ? 'ESTRITO' : 'LIVRE'} spacePPS:${getCurrentSpacePps()}/${maxSafeSpacePps} (flt:${spaceSkippedFilter})`,
@@ -1384,15 +1401,15 @@
       top: '16px',
       left: '16px',
       zIndex: '2147483646',
-      width: '304px',
-      minWidth: '240px',
-      maxWidth: '520px',
-      maxHeight: '88vh',
+      width: '356px',
+      minWidth: '280px',
+      maxWidth: '580px',
+      maxHeight: '90vh',
       overflowY: 'auto',
       resize: 'both',
       padding: '10px 12px',
       borderRadius: '10px',
-      background: 'rgba(13, 17, 23, 0.94)',
+      background: 'rgba(13, 17, 23, 0.95)',
       backdropFilter: 'blur(8px)',
       border: '1px solid rgba(56, 189, 248, 0.35)',
       color: '#e6edf3',
@@ -1429,12 +1446,12 @@
     hudModeBtn.textContent = 'BLANK';
     hudModeBtn.title = 'Alternar entre tela do jogo ou janela Blank externa';
     Object.assign(hudModeBtn.style, {
-      padding: '1px 6px',
+      padding: '2px 7px',
       borderRadius: '4px',
       border: '1px solid rgba(167, 139, 250, 0.45)',
       background: '#2e1065',
       color: '#ddd6fe',
-      fontSize: '9px',
+      fontSize: '9.5px',
       fontWeight: '700',
       cursor: 'pointer'
     });
@@ -1444,7 +1461,7 @@
     hudInfoCmdBtn.textContent = '/info';
     hudInfoCmdBtn.title = 'Enviar /info no chat para atualizar Level, Resets e Pontos reais';
     Object.assign(hudInfoCmdBtn.style, {
-      padding: '1px 6px',
+      padding: '2px 7px',
       borderRadius: '4px',
       border: '1px solid rgba(56, 189, 248, 0.45)',
       background: '#083344',
@@ -1505,7 +1522,7 @@
     const hudBody = document.createElement('div');
     Object.assign(hudBody.style, {
       display: 'grid',
-      gridTemplateColumns: '84px 1fr',
+      gridTemplateColumns: '88px 1fr',
       gap: '3px 6px',
       fontFamily: 'monospace',
       fontSize: '10.5px',
@@ -1536,11 +1553,11 @@
     Object.assign(buildBox.style, {
       display: 'flex',
       flexDirection: 'column',
-      gap: '6px',
-      padding: '8px',
+      gap: '7px',
+      padding: '9px',
       borderRadius: '8px',
-      background: 'rgba(15, 23, 42, 0.88)',
-      border: '1px solid rgba(56, 189, 248, 0.24)'
+      background: 'rgba(15, 23, 42, 0.9)',
+      border: '1px solid rgba(56, 189, 248, 0.25)'
     });
 
     const buildTitle = document.createElement('div');
@@ -1562,8 +1579,8 @@
     const classSelect = document.createElement('select');
     Object.assign(classSelect.style, {
       flex: '1',
-      minWidth: '115px',
-      padding: '4px 6px',
+      minWidth: '120px',
+      padding: '5px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(255,255,255,0.2)',
       background: '#090c10',
@@ -1586,9 +1603,9 @@
     ptsManualInput.title = 'Pontos disponíveis (sincronizado automaticamente com LevelUp/info)';
     ptsManualInput.value = String(charBuildState.points || 0);
     Object.assign(ptsManualInput.style, {
-      width: '74px',
+      width: '86px',
       boxSizing: 'border-box',
-      padding: '4px 6px',
+      padding: '5px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(250, 204, 21, 0.45)',
       background: '#090c10',
@@ -1605,7 +1622,7 @@
     suggestBtn.textContent = 'Sugerir';
     suggestBtn.title = 'Calcula a distribuição para Classe × Resets × Pontos disponíveis';
     Object.assign(suggestBtn.style, {
-      padding: '4px 8px',
+      padding: '5px 9px',
       borderRadius: '5px',
       border: '1px solid rgba(56, 189, 248, 0.45)',
       background: '#0c4a6e',
@@ -1618,16 +1635,21 @@
 
     classRow.append(classSelect, ptsManualInput, suggestBtn);
 
-    const makeStatInput = (labelTxt, val) => {
+    const makeStatSteppedInput = (labelTxt, val, onChangeCb) => {
       const wrap = document.createElement('div');
       Object.assign(wrap.style, {
         display: 'flex',
         flexDirection: 'column',
-        gap: '2px'
+        gap: '3px',
+        padding: '4px',
+        borderRadius: '6px',
+        background: 'rgba(9, 12, 16, 0.75)',
+        border: '1px solid rgba(255,255,255,0.08)'
       });
       const lbl = document.createElement('span');
       lbl.textContent = labelTxt;
-      lbl.style.fontSize = '9px';
+      lbl.style.fontSize = '9.5px';
+      lbl.style.fontWeight = '700';
       lbl.style.color = '#94a3b8';
       lbl.style.fontFamily = 'monospace';
       lbl.style.textAlign = 'center';
@@ -1640,18 +1662,51 @@
       Object.assign(inp.style, {
         width: '100%',
         boxSizing: 'border-box',
-        padding: '3px 4px',
+        padding: '4px',
         borderRadius: '4px',
         border: '1px solid rgba(255,255,255,0.2)',
         background: '#090c10',
         color: '#e6edf3',
-        fontSize: '10px',
+        fontSize: '10.5px',
         fontFamily: 'monospace',
         textAlign: 'center'
       });
       inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
       inp.addEventListener('click', (ev) => { ev.stopPropagation(); inp.focus(); });
-      wrap.append(lbl, inp);
+      inp.addEventListener('change', () => onChangeCb());
+
+      const stepBar = document.createElement('div');
+      Object.assign(stepBar.style, {
+        display: 'grid',
+        gridTemplateColumns: '1fr 1fr',
+        gap: '3px'
+      });
+
+      const makeStepBtn = (txt, delta) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = txt;
+        Object.assign(b.style, {
+          padding: '3px 0',
+          borderRadius: '4px',
+          border: '1px solid rgba(255,255,255,0.16)',
+          background: '#1e293b',
+          color: '#e2e8f0',
+          fontSize: '11px',
+          fontWeight: '800',
+          cursor: 'pointer'
+        });
+        b.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const cur = Math.max(0, Number(inp.value) || 0);
+          inp.value = String(Math.max(0, cur + delta));
+          onChangeCb();
+        });
+        return b;
+      };
+
+      stepBar.append(makeStepBtn('-', -1), makeStepBtn('+', 1));
+      wrap.append(lbl, inp, stepBar);
       return { wrap, inp };
     };
 
@@ -1659,14 +1714,195 @@
     Object.assign(statsGrid.style, {
       display: 'grid',
       gridTemplateColumns: 'repeat(4, 1fr)',
-      gap: '4px'
+      gap: '5px'
     });
 
-    const strField = makeStatInput('1.STR', charBuildState.distStr);
-    const agiField = makeStatInput('2.AGI', charBuildState.distAgi);
-    const vitField = makeStatInput('3.VIT', charBuildState.distVit);
-    const eneField = makeStatInput('4.ENE', charBuildState.distEne);
+    const strField = makeStatSteppedInput('1.STR', charBuildState.distStr, () => { readBuildInputs(); renderBlankWindowState(); });
+    const agiField = makeStatSteppedInput('2.AGI', charBuildState.distAgi, () => { readBuildInputs(); renderBlankWindowState(); });
+    const vitField = makeStatSteppedInput('3.VIT', charBuildState.distVit, () => { readBuildInputs(); renderBlankWindowState(); });
+    const eneField = makeStatSteppedInput('4.ENE', charBuildState.distEne, () => { readBuildInputs(); renderBlankWindowState(); });
     statsGrid.append(strField.wrap, agiField.wrap, vitField.wrap, eneField.wrap);
+
+    const distToolsRow = document.createElement('div');
+    Object.assign(distToolsRow.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      gap: '6px'
+    });
+
+    const zeroDistBtn = document.createElement('button');
+    zeroDistBtn.type = 'button';
+    zeroDistBtn.textContent = 'Zerar Stats';
+    zeroDistBtn.title = 'Zera os 4 campos de distribuição (STR, AGI, VIT, ENE)';
+    Object.assign(zeroDistBtn.style, {
+      padding: '4px 8px',
+      borderRadius: '5px',
+      border: '1px solid rgba(248, 113, 113, 0.35)',
+      background: '#3b1818',
+      color: '#fecaca',
+      fontSize: '9.5px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    const delayBox = document.createElement('div');
+    Object.assign(delayBox.style, {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '3px',
+      fontSize: '9.5px',
+      color: '#94a3b8'
+    });
+
+    const delayLbl = document.createElement('span');
+    delayLbl.textContent = 'Delay:';
+
+    const delayMinusBtn = document.createElement('button');
+    delayMinusBtn.type = 'button';
+    delayMinusBtn.textContent = '-50';
+    Object.assign(delayMinusBtn.style, {
+      padding: '2px 5px',
+      borderRadius: '4px',
+      border: '1px solid rgba(255,255,255,0.16)',
+      background: '#1e293b',
+      color: '#e2e8f0',
+      fontSize: '9.5px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    const delayInput = document.createElement('input');
+    delayInput.type = 'number';
+    delayInput.min = '200';
+    delayInput.max = '4000';
+    delayInput.step = '50';
+    delayInput.value = String(charBuildState.statCmdDelayMs);
+    delayInput.title = 'Intervalo em ms entre cada comando (/str, /agi, /vit, /ene)';
+    Object.assign(delayInput.style, {
+      width: '56px',
+      padding: '3px 4px',
+      borderRadius: '4px',
+      border: '1px solid rgba(255,255,255,0.2)',
+      background: '#090c10',
+      color: '#7dd3fc',
+      fontSize: '9.5px',
+      fontFamily: 'monospace',
+      textAlign: 'right'
+    });
+    delayInput.addEventListener('mousedown', (ev) => ev.stopPropagation());
+    delayInput.addEventListener('click', (ev) => { ev.stopPropagation(); delayInput.focus(); });
+
+    const delayPlusBtn = document.createElement('button');
+    delayPlusBtn.type = 'button';
+    delayPlusBtn.textContent = '+50';
+    Object.assign(delayPlusBtn.style, {
+      padding: '2px 5px',
+      borderRadius: '4px',
+      border: '1px solid rgba(255,255,255,0.16)',
+      background: '#1e293b',
+      color: '#e2e8f0',
+      fontSize: '9.5px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    delayBox.append(delayLbl, delayMinusBtn, delayInput, delayPlusBtn);
+    distToolsRow.append(zeroDistBtn, delayBox);
+
+    // --- Configuração dedicada para /reset auto <str> <agi> <vit> <ene> ---
+    const autoResetCfgBox = document.createElement('div');
+    Object.assign(autoResetCfgBox.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      gap: '4px',
+      padding: '6px',
+      borderRadius: '6px',
+      background: 'rgba(6, 78, 59, 0.16)',
+      border: '1px solid rgba(52, 211, 153, 0.25)'
+    });
+
+    const arTopRow = document.createElement('div');
+    Object.assign(arTopRow.style, {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      fontSize: '9px',
+      fontWeight: '800',
+      color: '#6ee7b7'
+    });
+    const arTitle = document.createElement('span');
+    arTitle.textContent = 'AUTO-RESET (1.STR 2.AGI 3.VIT 4.ENE)';
+    const arBtns = document.createElement('div');
+    arBtns.style.display = 'flex';
+    arBtns.style.gap = '4px';
+
+    const arCopyBtn = document.createElement('button');
+    arCopyBtn.type = 'button';
+    arCopyBtn.textContent = 'Copiar';
+    Object.assign(arCopyBtn.style, {
+      padding: '2px 6px',
+      borderRadius: '4px',
+      border: '1px solid rgba(52,211,153,0.35)',
+      background: '#064e3b',
+      color: '#a7f3d0',
+      fontSize: '9px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+
+    const arZeroBtn = document.createElement('button');
+    arZeroBtn.type = 'button';
+    arZeroBtn.textContent = 'Zerar';
+    Object.assign(arZeroBtn.style, {
+      padding: '2px 6px',
+      borderRadius: '4px',
+      border: '1px solid rgba(248,113,113,0.35)',
+      background: '#3b1818',
+      color: '#fecaca',
+      fontSize: '9px',
+      fontWeight: '700',
+      cursor: 'pointer'
+    });
+    arBtns.append(arCopyBtn, arZeroBtn);
+    arTopRow.append(arTitle, arBtns);
+
+    const makeMiniArInput = (ph, val) => {
+      const inp = document.createElement('input');
+      inp.type = 'number';
+      inp.min = '0';
+      inp.max = '65535';
+      inp.placeholder = ph;
+      inp.value = String(val || 0);
+      Object.assign(inp.style, {
+        width: '100%',
+        boxSizing: 'border-box',
+        padding: '3px 4px',
+        borderRadius: '4px',
+        border: '1px solid rgba(255,255,255,0.2)',
+        background: '#090c10',
+        color: '#a7f3d0',
+        fontSize: '10px',
+        fontFamily: 'monospace',
+        textAlign: 'center'
+      });
+      inp.addEventListener('mousedown', (ev) => ev.stopPropagation());
+      inp.addEventListener('click', (ev) => { ev.stopPropagation(); inp.focus(); });
+      return inp;
+    };
+
+    const arInputsRow = document.createElement('div');
+    Object.assign(arInputsRow.style, {
+      display: 'grid',
+      gridTemplateColumns: 'repeat(4, 1fr)',
+      gap: '4px'
+    });
+    const arStrField = { inp: makeMiniArInput('STR', charBuildState.autoResetStr) };
+    const arAgiField = { inp: makeMiniArInput('AGI', charBuildState.autoResetAgi) };
+    const arVitField = { inp: makeMiniArInput('VIT', charBuildState.autoResetVit) };
+    const arEneField = { inp: makeMiniArInput('ENE', charBuildState.autoResetEne) };
+    arInputsRow.append(arStrField.inp, arAgiField.inp, arVitField.inp, arEneField.inp);
+    autoResetCfgBox.append(arTopRow, arInputsRow);
 
     const classHintEl = document.createElement('div');
     Object.assign(classHintEl.style, {
@@ -1680,7 +1916,7 @@
     Object.assign(resetBtnGrid.style, {
       display: 'grid',
       gridTemplateColumns: '1fr 1.4fr',
-      gap: '4px'
+      gap: '5px'
     });
 
     const resetSimpleBtn = document.createElement('button');
@@ -1688,7 +1924,7 @@
     resetSimpleBtn.textContent = '/reset';
     resetSimpleBtn.title = 'Envia /reset no chat';
     Object.assign(resetSimpleBtn.style, {
-      padding: '4px 6px',
+      padding: '5px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(251, 146, 60, 0.45)',
       background: '#431407',
@@ -1703,7 +1939,7 @@
     resetAutoBtn.textContent = '/reset auto (1 2 3 4)';
     resetAutoBtn.title = 'Envia /reset auto <str> <agi> <vit> <ene> no chat';
     Object.assign(resetAutoBtn.style, {
-      padding: '4px 6px',
+      padding: '5px 6px',
       borderRadius: '5px',
       border: '1px solid rgba(52, 211, 153, 0.45)',
       background: '#064e3b',
@@ -1720,7 +1956,7 @@
     applyStatsBtn.textContent = 'Distribuir (/str /agi /vit /ene)';
     applyStatsBtn.title = 'Envia /str, /agi, /vit e /ene no chat com os valores preenchidos acima';
     Object.assign(applyStatsBtn.style, {
-      padding: '5px 8px',
+      padding: '6px 8px',
       borderRadius: '5px',
       border: '1px solid rgba(129, 140, 248, 0.45)',
       background: '#312e81',
@@ -1730,7 +1966,7 @@
       cursor: 'pointer'
     });
 
-    buildBox.append(buildTitle, classRow, statsGrid, classHintEl, resetBtnGrid, applyStatsBtn);
+    buildBox.append(buildTitle, classRow, statsGrid, distToolsRow, autoResetCfgBox, classHintEl, resetBtnGrid, applyStatsBtn);
     charHudEl.append(hudHeader, hudBody, buildBox);
     stage.appendChild(charHudEl);
 
@@ -1741,6 +1977,11 @@
       charBuildState.distAgi = Math.max(0, Number(agiField.inp.value) || 0);
       charBuildState.distVit = Math.max(0, Number(vitField.inp.value) || 0);
       charBuildState.distEne = Math.max(0, Number(eneField.inp.value) || 0);
+      charBuildState.autoResetStr = Math.max(0, Number(arStrField.inp.value) || 0);
+      charBuildState.autoResetAgi = Math.max(0, Number(arAgiField.inp.value) || 0);
+      charBuildState.autoResetVit = Math.max(0, Number(arVitField.inp.value) || 0);
+      charBuildState.autoResetEne = Math.max(0, Number(arEneField.inp.value) || 0);
+      charBuildState.statCmdDelayMs = Math.max(200, Math.min(4000, Number(delayInput.value) || 750));
       return charBuildState;
     };
 
@@ -1755,6 +1996,11 @@
       if (document.activeElement !== agiField.inp) agiField.inp.value = String(charBuildState.distAgi || 0);
       if (document.activeElement !== vitField.inp) vitField.inp.value = String(charBuildState.distVit || 0);
       if (document.activeElement !== eneField.inp) eneField.inp.value = String(charBuildState.distEne || 0);
+      if (document.activeElement !== arStrField.inp) arStrField.inp.value = String(charBuildState.autoResetStr || 0);
+      if (document.activeElement !== arAgiField.inp) arAgiField.inp.value = String(charBuildState.autoResetAgi || 0);
+      if (document.activeElement !== arVitField.inp) arVitField.inp.value = String(charBuildState.autoResetVit || 0);
+      if (document.activeElement !== arEneField.inp) arEneField.inp.value = String(charBuildState.autoResetEne || 0);
+      if (document.activeElement !== delayInput) delayInput.value = String(charBuildState.statCmdDelayMs || 750);
       renderBlankWindowState();
     };
 
@@ -1840,7 +2086,7 @@
         return;
       }
 
-      const w = window.open('about:blank', 'k7_wams_blank_hud', 'width=340,height=340,left=1200,top=40,resizable=yes,scrollbars=yes');
+      const w = window.open('about:blank', 'k7_wams_blank_hud', 'width=360,height=420,left=1180,top=20,resizable=yes,scrollbars=yes');
       if (!w) {
         charHudInBlank = false;
         charHudEl.style.display = 'flex';
@@ -1854,12 +2100,12 @@
 
       w.document.open();
       w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS — CHAR & RESET</title><style>
-        body{margin:0;padding:10px;background:#0d1117;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;}
+        body{margin:0;padding:12px;background:#0d1117;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;}
         .top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:6px;margin-bottom:8px;font-weight:800;color:#38bdf8;font-size:11px;}
         .row{display:flex;justify-content:space-between;gap:8px;padding:2px 0;font-family:monospace;font-size:11px;}
         .k{color:#7dd3fc;}
         .grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:8px 0;}
-        input{width:100%;box-sizing:border-box;padding:4px;border-radius:4px;border:1px solid rgba(255,255,255,.2);background:#090c10;color:#e6edf3;font-family:monospace;text-align:center;}
+        input{width:100%;box-sizing:border-box;padding:5px;border-radius:4px;border:1px solid rgba(255,255,255,.2);background:#090c10;color:#e6edf3;font-family:monospace;text-align:center;}
         .btns{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin-top:6px;}
         button{padding:6px;border-radius:5px;border:1px solid rgba(255,255,255,.18);background:#21262d;color:#e6edf3;font-weight:700;font-size:10.5px;cursor:pointer;}
         .btn-green{background:#064e3b;color:#a7f3d0;border-color:rgba(52,211,153,.45);}
@@ -1930,7 +2176,7 @@
       });
       w.document.getElementById('bResetAuto')?.addEventListener('click', () => {
         syncFromBlankInputs();
-        const cmd = `/reset auto ${charBuildState.distStr} ${charBuildState.distAgi} ${charBuildState.distVit} ${charBuildState.distEne}`;
+        const cmd = `/reset auto ${charBuildState.autoResetStr} ${charBuildState.autoResetAgi} ${charBuildState.autoResetVit} ${charBuildState.autoResetEne}`;
         if (typeof chatInput !== 'undefined' && chatInput) chatInput.value = cmd;
         sendChatMessage(cmd);
         try { window.focus(); } catch (e) {}
@@ -1956,7 +2202,7 @@
       }, 900);
     };
 
-    // --- Janela Blank Auxiliar do MENU TOTAL (sem embutir o bloco CHAR) ---
+    // --- Janela Blank Auxiliar do MENU COMPLETO ---
     const stopMainMenuBlankWatcher = () => {
       if (mainMenuBlankWatchTimerId) {
         clearInterval(mainMenuBlankWatchTimerId);
@@ -1991,6 +2237,7 @@
         setTxt('mSpaceBtn', spaceOn ? `Auto-Space: ON (${spaceProfile})` : 'Auto-Space: OFF');
         setTxt('mStrictBtn', strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE');
         setTxt('mDropStatus', dropStatusEl ? dropStatusEl.textContent : 'Drop alvo: -');
+        setTxt('mLivePtr', liveLabelEl ? liveLabelEl.textContent : 'PTR: --,--');
         setTxt('mStatsLine', `SP:${spaceCount} AU:${muAutoCount} EX:${extraCallCount} | ${localMeta.lastUpdate}`);
 
         const selEl = docM.getElementById('mProfileSel');
@@ -2001,6 +2248,14 @@
         if (ppsEl && docM.activeElement !== ppsEl) ppsEl.value = String(maxSafeSpacePps);
         const intEl = docM.getElementById('mIntInp');
         if (intEl && docM.activeElement !== intEl) intEl.value = String(CONFIG.spaceIntervalMs);
+        const xEl = docM.getElementById('mXInp');
+        if (xEl && docM.activeElement !== xEl) xEl.value = String(fixedX);
+        const yEl = docM.getElementById('mYInp');
+        if (yEl && docM.activeElement !== yEl) yEl.value = String(fixedY);
+        const lootPre = docM.getElementById('mLootLog');
+        if (lootPre && lootLogEl) lootPre.textContent = lootLogEl.textContent;
+        const gapPre = docM.getElementById('mGapReport');
+        if (gapPre && gapReportEl) gapPre.textContent = gapReportEl.textContent;
       } catch (e) {}
     };
 
@@ -2013,7 +2268,7 @@
         return;
       }
 
-      const w = window.open('about:blank', 'k7_wams_blank_menu', 'width=340,height=470,left=1200,top=40,resizable=yes,scrollbars=yes');
+      const w = window.open('about:blank', 'k7_wams_blank_menu', 'width=440,height=780,left=1120,top=20,resizable=yes,scrollbars=yes');
       if (!w) {
         mainMenuInBlank = false;
         root.style.display = 'flex';
@@ -2029,89 +2284,161 @@
         .join('');
 
       w.document.open();
-      w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS — MENU</title><style>
-        body{margin:0;padding:10px;background:#161b22;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;display:flex;flex-direction:column;gap:7px;}
+      w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS v2.1 — MENU COMPLETO</title><style>
+        body{margin:0;padding:12px;background:#161b22;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;display:flex;flex-direction:column;gap:8px;}
         .top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:6px;font-weight:800;color:#8b949e;font-size:11px;}
         .top strong{color:#e6edf3;}
-        button{padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#21262d;color:#e6edf3;font-weight:700;font-size:11px;cursor:pointer;}
+        button{padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#21262d;color:#e6edf3;font-weight:700;font-size:10.5px;cursor:pointer;}
+        button:hover{filter:brightness(1.12);}
         .act{width:100%;text-align:left;padding:8px 10px;font-size:12px;}
-        .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;}
-        .row2{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
+        .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:5px;}
+        .row2{display:grid;grid-template-columns:1fr 1fr;gap:5px;}
+        .row4{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;}
         .field{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;color:#8b949e;}
         select,input{padding:4px 6px;border-radius:5px;border:1px solid rgba(255,255,255,.2);background:#0d1117;color:#e6edf3;font-size:11px;}
         select{flex:1;}
         input[type="number"],input[type="text"]{width:84px;text-align:right;font-family:monospace;}
-        .chatbox{display:flex;gap:4px;}
+        .box{padding:8px;border-radius:8px;background:#0d1117;border:1px solid rgba(255,255,255,.1);display:flex;flex-direction:column;gap:6px;}
+        .sec{font-size:9.5px;font-weight:800;color:#7dd3fc;letter-spacing:.6px;margin-top:2px;}
+        .chatbox{display:flex;gap:5px;}
         .chatbox input{flex:1;text-align:left;}
-        .status{font-family:monospace;font-size:9.5px;color:#7dd3fc;background:#083344;padding:4px 6px;border-radius:4px;}
-        .foot{font-family:monospace;font-size:9.5px;color:#8b949e;text-align:center;}
+        .status{font-family:monospace;font-size:10px;color:#7dd3fc;background:#083344;padding:5px 7px;border-radius:5px;}
+        pre{margin:0;padding:6px;max-height:130px;overflow-y:auto;border-radius:5px;background:#090c10;border:1px solid rgba(255,255,255,.1);color:#cbd5e1;font-size:9.5px;line-height:1.35;white-space:pre-wrap;word-break:break-word;font-family:monospace;}
+        .foot{font-family:monospace;font-size:10px;color:#8b949e;text-align:center;}
       </style></head><body>
         <div class="top">
-          <strong>7WAMS MENU</strong>
+          <strong>7WAMS v2.1 — MENU COMPLETO</strong>
           <div style="display:flex;gap:4px;">
-            <button id="mReturnGame" title="Trazer o menu de volta para a tela do jogo">Na Tela</button>
-            <button id="mFocusGame" title="Devolver foco para o jogo">Foco Jogo</button>
+            <button id="mReturnGame" style="background:#312e81;color:#e0e7ff;">Na Tela</button>
+            <button id="mFocusGame" style="background:#083344;color:#67e8f9;">Foco Jogo</button>
+            <button id="mCharBtn" style="background:#134e4a;color:#5eead4;">CHAR</button>
+            <button id="mGuideBtn" style="background:#1e3a8a;color:#93c5fd;">GUIA</button>
           </div>
         </div>
-        <button id="mBothBtn" class="act">TUDO: OFF</button>
-        <button id="mAutoBtn" class="act">MuAuto: OFF</button>
-        <button id="mSpaceBtn" class="act">Auto-Space: OFF</button>
+
+        <button id="mBothBtn" class="act" style="background:#0e7490;">TUDO: OFF</button>
+        <div class="row2">
+          <button id="mAutoBtn" class="act">MuAuto: OFF</button>
+          <button id="mSpaceBtn" class="act">Auto-Space: OFF</button>
+        </div>
+
         <div class="row3">
-          <button id="mPulseBtn">1x Space</button>
-          <button id="mBlockBtn">Bloq Type</button>
+          <button id="mPulseBtn" style="background:#064e3b;color:#a7f3d0;">1x Space</button>
+          <button id="mBlockBtn" style="background:#451a03;color:#fdba74;">Bloq Type</button>
           <button id="mStrictBtn">${strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE'}</button>
         </div>
-        <div class="field">
-          <span>Filtro Space:</span>
-          <select id="mProfileSel">${profileOptionsHtml}</select>
-        </div>
-        <div class="field">
-          <span>Distância Máx:</span>
-          <input id="mDistInp" type="number" min="1" max="60" value="${maxCollectDistance}">
-        </div>
-        <div class="field">
-          <span>Teto Space PPS:</span>
-          <input id="mPpsInp" type="number" min="0" max="100" value="${maxSafeSpacePps}">
-        </div>
-        <div class="field">
-          <span>Intervalo (ms):</span>
-          <input id="mIntInp" type="number" min="30" max="5000" value="${CONFIG.spaceIntervalMs}">
-        </div>
+
+        <div class="field"><span>Filtro Space:</span><select id="mProfileSel">${profileOptionsHtml}</select></div>
+        <div class="field"><span>Types Custom (CSV):</span><input id="mCustomInp" type="text" value="${customTypesCsv}" style="width:140px;text-align:left;"></div>
+        <div class="field"><span>Distância Máx (tiles):</span><input id="mDistInp" type="number" min="1" max="60" value="${maxCollectDistance}"></div>
+        <div class="field"><span>Teto Space PPS:</span><input id="mPpsInp" type="number" min="0" max="100" value="${maxSafeSpacePps}"></div>
+        <div class="field"><span>Intervalo Space (ms):</span><input id="mIntInp" type="number" min="30" max="5000" value="${CONFIG.spaceIntervalMs}"></div>
         <div id="mDropStatus" class="status">Drop alvo: aguardando 0x20...</div>
-        <div class="chatbox">
-          <input id="mChatInp" type="text" value="/info" placeholder="comando (↑/↓, Enter)">
-          <button id="mChatBtn">Chat</button>
+
+        <div class="box">
+          <div class="sec">PONTEIRO & COORDENADAS</div>
+          <div class="row2">
+            <button id="mPtrBtn">Ponteiro: OFF</button>
+            <button id="mGrabBtn" style="background:#431407;color:#fdba74;">PEGAR (<span id="mLivePtr">PTR: --,--</span>)</button>
+          </div>
+          <div class="row2">
+            <div class="field"><span>X:</span><input id="mXInp" type="number" value="${fixedX}"></div>
+            <div class="field"><span>Y:</span><input id="mYInp" type="number" value="${fixedY}"></div>
+          </div>
         </div>
-        <div class="row2">
-          <button id="mCharBtn">CHAR (Tela)</button>
-          <button id="mGuideBtn">GUIA JSON</button>
+
+        <div class="box">
+          <div class="sec">1. ENTRADA & MIRA (WASM)</div>
+          <div class="row2">
+            <button data-wasm="_mu_lbutton" data-args="1">L-Down</button>
+            <button data-wasm="_mu_lbutton" data-args="0">L-Up</button>
+            <button data-wasm="_mu_rbutton" data-args="1">R-Down</button>
+            <button data-wasm="_mu_rbutton" data-args="0">R-Up</button>
+            <button id="mCur640Btn">Cur 640x480</button>
+            <button id="mStickBtn">Stick (0,0)</button>
+          </div>
+          <div class="row4">
+            <input id="mSx" type="number" value="0" style="width:100%;text-align:center;">
+            <input id="mSy" type="number" value="0" style="width:100%;text-align:center;">
+            <input id="mVk" type="number" value="32" style="width:100%;text-align:center;">
+            <button id="mKeyBtn">Key</button>
+          </div>
+
+          <div class="sec">2. AUTO, CENA, MUNDO & HUD</div>
+          <div class="row2">
+            <button data-wasm="_mu_auto_attack" data-args="1">AutoAtk 1</button>
+            <button data-wasm="_mu_auto_attack" data-args="0">AutoAtk 0</button>
+            <button data-wasm="_mu_auto_attack_get" data-args="">AutoGet</button>
+            <button data-wasm="_mu_scene_flag" data-args="">SceneFlag</button>
+            <button data-wasm="_mu_enter_world" data-args="1">EnterWorld</button>
+            <button data-wasm="_mu_minimap_toggle" data-args="">Minimap</button>
+            <button data-wasm="_mu_mesh_flush" data-args="">MeshFlush</button>
+            <button id="mCharBuildBtn">Char & Build</button>
+          </div>
+
+          <div class="sec">3. SERVIDOR & CHAT (↑/↓ MACRO & ENTER)</div>
+          <div class="row3">
+            <input id="mSrvIdx" type="number" value="0" style="width:100%;text-align:center;">
+            <button id="mPickSrvBtn">PickSrv</button>
+            <button data-wasm="_mu_list_servers" data-args="">ListSrv</button>
+          </div>
+          <div class="chatbox">
+            <input id="mChatInp" type="text" value="/info" placeholder="comando (↑/↓, Enter)">
+            <button id="mChatBtn" style="background:#0e7490;">Chat</button>
+          </div>
+
+          <div class="sec">4. REDE, VISIBILIDADE & LOOP</div>
+          <div class="row2">
+            <button data-wasm="_mu_net_drop" data-args="" style="background:#3b1818;">NetDrop</button>
+            <button data-wasm="_mu_page_show" data-args="">PageShow</button>
+            <button data-wasm="_mu_audible" data-args="1">Audible 1</button>
+            <button data-wasm="_mu_audible" data-args="0">Audible 0</button>
+            <button data-wasm="_mu_page_hidden" data-args="1">Hidden 1</button>
+            <button data-wasm="_mu_page_hidden" data-args="0">Hidden 0</button>
+            <button id="mLoopPauseBtn">LoopPause</button>
+            <button id="mLoopResumeBtn">LoopResume</button>
+          </div>
+
+          <div class="sec">5. TESTES ANTI-HACK & POSTMESSAGE</div>
+          <div class="row2">
+            <button id="mAutoClickBtn">AutoClick: OFF</button>
+            <button id="mClockBtn">Clock: 1x</button>
+            <button id="mResetHwidBtn" style="background:#3b1818;">Reset HWID</button>
+            <button id="mCredTestBtn">Cred Test</button>
+            <button id="mMsgAuto1Btn">Msg mu-auto:1</button>
+            <button id="mMsgAuto0Btn">Msg mu-auto:0</button>
+          </div>
+
+          <div class="sec">6. LOG DE ITENS COLETADOS</div>
+          <div class="row2">
+            <button id="mCopyLootBtn" style="background:#0f766e;">Copiar Log</button>
+            <button id="mClearLootBtn" style="background:#3b1818;">Limpar Log</button>
+          </div>
+          <pre id="mLootLog">Nenhum item/coleta registrado ainda.</pre>
+
+          <div class="sec">7. OBSERVADOR DE DROPS & LACUNAS</div>
+          <button id="mInspectBtn" style="background:#1e3a5f;">Atualizar Diagnóstico & Drops</button>
+          <pre id="mGapReport">Clique em "Atualizar Diagnóstico & Drops" para auditar.</pre>
+        </div>
+
+        <div class="row3">
+          <button id="mLogBtn">LOG:OFF</button>
+          <button id="mClrBtn">CLR</button>
+          <button id="mReloadBtn">RELOAD</button>
         </div>
         <div id="mStatsLine" class="foot">SP:0 AU:0 EX:0</div>
       </body></html>`);
       w.document.close();
 
-      w.document.getElementById('mReturnGame')?.addEventListener('click', () => {
-        closeMainMenuBlankWindow();
-      });
-      w.document.getElementById('mFocusGame')?.addEventListener('click', () => {
-        try { w.blur(); window.focus(); } catch (e) {}
-      });
-      w.document.getElementById('mBothBtn')?.addEventListener('click', () => {
-        setBoth(!(muAutoOn && spaceOn));
-        renderMainMenuBlankState();
-      });
-      w.document.getElementById('mAutoBtn')?.addEventListener('click', () => {
-        setMuAuto(!muAutoOn);
-        renderMainMenuBlankState();
-      });
-      w.document.getElementById('mSpaceBtn')?.addEventListener('click', () => {
-        setAutoSpace(!spaceOn);
-        renderMainMenuBlankState();
-      });
-      w.document.getElementById('mPulseBtn')?.addEventListener('click', () => {
-        emitSingleSpaceKey(CONFIG.spaceHoldMs, true);
-        renderMainMenuBlankState();
-      });
+      w.document.getElementById('mReturnGame')?.addEventListener('click', () => closeMainMenuBlankWindow());
+      w.document.getElementById('mFocusGame')?.addEventListener('click', () => { try { w.blur(); window.focus(); } catch (e) {} });
+      w.document.getElementById('mCharBtn')?.addEventListener('click', () => setCharHudOpen(!charHudOpen));
+      w.document.getElementById('mCharBuildBtn')?.addEventListener('click', () => setCharHudOpen(true));
+      w.document.getElementById('mGuideBtn')?.addEventListener('click', () => setGuideModalOpen(!guideModalOpen));
+      w.document.getElementById('mBothBtn')?.addEventListener('click', () => { setBoth(!(muAutoOn && spaceOn)); renderMainMenuBlankState(); });
+      w.document.getElementById('mAutoBtn')?.addEventListener('click', () => { setMuAuto(!muAutoOn); renderMainMenuBlankState(); });
+      w.document.getElementById('mSpaceBtn')?.addEventListener('click', () => { setAutoSpace(!spaceOn); renderMainMenuBlankState(); });
+      w.document.getElementById('mPulseBtn')?.addEventListener('click', () => { emitSingleSpaceKey(CONFIG.spaceHoldMs, true); renderMainMenuBlankState(); });
       w.document.getElementById('mBlockBtn')?.addEventListener('click', () => {
         if (lastDropSeen && typeof lastDropSeen.type === 'number') {
           blockedDropTypes.add(lastDropSeen.type);
@@ -2126,9 +2453,11 @@
         syncUi();
         renderMainMenuBlankState();
       });
-      w.document.getElementById('mProfileSel')?.addEventListener('change', (ev) => {
-        applySpaceProfile(ev.target.value);
-        renderMainMenuBlankState();
+      w.document.getElementById('mProfileSel')?.addEventListener('change', (ev) => { applySpaceProfile(ev.target.value); renderMainMenuBlankState(); });
+      w.document.getElementById('mCustomInp')?.addEventListener('change', (ev) => {
+        customTypesCsv = String(ev.target.value || '463').trim();
+        customTypesInput.value = customTypesCsv;
+        touchLocalMeta('custom_types');
       });
       w.document.getElementById('mDistInp')?.addEventListener('change', (ev) => {
         maxCollectDistance = Math.max(1, Math.min(60, Number(ev.target.value) || 12));
@@ -2148,6 +2477,39 @@
         intervalInput.value = String(val);
         touchLocalMeta('interval_change');
         if (spaceOn) setAutoSpace(true);
+      });
+
+      w.document.getElementById('mPtrBtn')?.addEventListener('click', () => { cyclePointerMode(); renderMainMenuBlankState(); });
+      w.document.getElementById('mGrabBtn')?.addEventListener('click', () => { grabCurrentPointer(); renderMainMenuBlankState(); });
+      w.document.getElementById('mXInp')?.addEventListener('change', (ev) => { xInput.value = ev.target.value; onCoordChange(); });
+      w.document.getElementById('mYInp')?.addEventListener('change', (ev) => { yInput.value = ev.target.value; onCoordChange(); });
+
+      w.document.querySelectorAll('button[data-wasm]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const fn = btn.getAttribute('data-wasm');
+          const rawArgs = btn.getAttribute('data-args');
+          const args = rawArgs === '' ? [] : rawArgs.split(',').map((n) => Number(n));
+          callWasmFn(fn, ...args);
+        });
+      });
+
+      w.document.getElementById('mCur640Btn')?.addEventListener('click', () => {
+        const { gx, gy } = toGame640x480(fixedX, fixedY);
+        callWasmFn('_mu_cursor', gx | 0, gy | 0);
+      });
+      w.document.getElementById('mStickBtn')?.addEventListener('click', () => {
+        const sx = Number(w.document.getElementById('mSx')?.value) || 0;
+        const sy = Number(w.document.getElementById('mSy')?.value) || 0;
+        callWasmFn('_mu_stick', sx | 0, sy | 0);
+      });
+      w.document.getElementById('mKeyBtn')?.addEventListener('click', () => {
+        const vk = Number(w.document.getElementById('mVk')?.value) || 32;
+        callWasmFn('_mu_key', 1, vk | 0, vk | 0);
+        setTimeout(() => callWasmFn('_mu_key', 0, vk | 0, 0), CONFIG.spaceHoldMs);
+      });
+      w.document.getElementById('mPickSrvBtn')?.addEventListener('click', () => {
+        const idx = Number(w.document.getElementById('mSrvIdx')?.value) || 0;
+        callWasmFn('_mu_pick_server', idx | 0);
       });
 
       const mChatInp = w.document.getElementById('mChatInp');
@@ -2174,17 +2536,28 @@
         }
       });
 
-      w.document.getElementById('mCharBtn')?.addEventListener('click', () => {
-        setCharHudOpen(!charHudOpen);
-      });
-      w.document.getElementById('mGuideBtn')?.addEventListener('click', () => {
-        setGuideModalOpen(!guideModalOpen);
-      });
-
-      w.addEventListener('beforeunload', () => {
+      w.document.getElementById('mLoopPauseBtn')?.addEventListener('click', () => loopPauseBtn.click());
+      w.document.getElementById('mLoopResumeBtn')?.addEventListener('click', () => loopResumeBtn.click());
+      w.document.getElementById('mAutoClickBtn')?.addEventListener('click', () => { autoClickBtn.click(); renderMainMenuBlankState(); });
+      w.document.getElementById('mClockBtn')?.addEventListener('click', () => { clockBtn.click(); renderMainMenuBlankState(); });
+      w.document.getElementById('mResetHwidBtn')?.addEventListener('click', () => resetHwidBtn.click());
+      w.document.getElementById('mCredTestBtn')?.addEventListener('click', () => credTestBtn.click());
+      w.document.getElementById('mMsgAuto1Btn')?.addEventListener('click', () => postToGame({ type: 'mu-auto', on: 1 }));
+      w.document.getElementById('mMsgAuto0Btn')?.addEventListener('click', () => postToGame({ type: 'mu-auto', on: 0 }));
+      w.document.getElementById('mCopyLootBtn')?.addEventListener('click', () => copyLootBtn.click());
+      w.document.getElementById('mClearLootBtn')?.addEventListener('click', () => clearLootBtn.click());
+      w.document.getElementById('mInspectBtn')?.addEventListener('click', () => inspectGapsAndState());
+      w.document.getElementById('mLogBtn')?.addEventListener('click', () => { logEnabled = !logEnabled; syncStatsUi(); });
+      w.document.getElementById('mClrBtn')?.addEventListener('click', () => resetBtn.click());
+      w.document.getElementById('mReloadBtn')?.addEventListener('click', () => {
         closeMainMenuBlankWindow();
+        reloadMenu({ keepState: true });
       });
 
+      w.addEventListener('beforeunload', () => closeMainMenuBlankWindow());
+
+      renderCollectedLog();
+      inspectGapsAndState();
       renderMainMenuBlankState();
       stopMainMenuBlankWatcher();
       mainMenuBlankWatchTimerId = setInterval(() => {
@@ -2208,11 +2581,57 @@
       refreshCharHud();
     });
 
-    [strField.inp, agiField.inp, vitField.inp, eneField.inp].forEach((inp) => {
+    [strField.inp, agiField.inp, vitField.inp, eneField.inp, arStrField.inp, arAgiField.inp, arVitField.inp, arEneField.inp].forEach((inp) => {
       inp.addEventListener('change', () => {
         readBuildInputs();
         renderBlankWindowState();
       });
+    });
+
+    delayInput.addEventListener('change', () => {
+      readBuildInputs();
+      syncCharHudBuildFields();
+    });
+
+    delayMinusBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      delayInput.value = String(Math.max(200, (Number(delayInput.value) || 750) - 50));
+      delayInput.dispatchEvent(new Event('change'));
+    });
+
+    delayPlusBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      delayInput.value = String(Math.min(4000, (Number(delayInput.value) || 750) + 50));
+      delayInput.dispatchEvent(new Event('change'));
+    });
+
+    zeroDistBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      charBuildState.distStr = 0;
+      charBuildState.distAgi = 0;
+      charBuildState.distVit = 0;
+      charBuildState.distEne = 0;
+      syncCharHudBuildFields();
+      classHintEl.textContent = 'Campos de distribuição zerados.';
+    });
+
+    arZeroBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      charBuildState.autoResetStr = 0;
+      charBuildState.autoResetAgi = 0;
+      charBuildState.autoResetVit = 0;
+      charBuildState.autoResetEne = 0;
+      syncCharHudBuildFields();
+    });
+
+    arCopyBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      readBuildInputs();
+      charBuildState.autoResetStr = charBuildState.distStr;
+      charBuildState.autoResetAgi = charBuildState.distAgi;
+      charBuildState.autoResetVit = charBuildState.distVit;
+      charBuildState.autoResetEne = charBuildState.distEne;
+      syncCharHudBuildFields();
     });
 
     suggestBtn.addEventListener('click', (e) => {
@@ -2243,7 +2662,7 @@
     resetAutoBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       const st = readBuildInputs();
-      const cmd = `/reset auto ${st.distStr} ${st.distAgi} ${st.distVit} ${st.distEne}`;
+      const cmd = `/reset auto ${st.autoResetStr} ${st.autoResetAgi} ${st.autoResetVit} ${st.autoResetEne}`;
       if (typeof chatInput !== 'undefined' && chatInput) {
         chatInput.value = cmd;
       }
@@ -2265,14 +2684,14 @@
         return;
       }
 
-      sendChatSequence(cmds, 420);
+      sendChatSequence(cmds, st.statCmdDelayMs);
       const spent = st.distStr + st.distAgi + st.distVit + st.distEne;
       if (charBuildState.points >= spent) {
         charBuildState.points -= spent;
         ptsManualInput.value = String(charBuildState.points);
       }
       touchLocalMeta('apply_stats_cmds');
-      classHintEl.textContent = `Enviando: ${cmds.join(' -> ')}`;
+      classHintEl.textContent = `Enviando (${st.statCmdDelayMs}ms): ${cmds.join(' -> ')}`;
     });
 
     const refreshCharHud = () => {
@@ -2567,7 +2986,7 @@
 
     const panel = document.createElement('div');
     Object.assign(panel.style, {
-      width: '298px',
+      width: '312px',
       maxHeight: '84vh',
       overflowY: 'auto',
       background: 'rgba(22, 27, 34, 0.96)',
@@ -2657,7 +3076,7 @@
       return b;
     };
 
-    const mainBlankBtn = makeTopPill('BLANK', 'Abrir Menu Total em janela Blank (Alt+Shift+B)', '#2e1065', 'rgba(167,139,250,0.45)', '#ddd6fe');
+    const mainBlankBtn = makeTopPill('BLANK', 'Abrir Menu Completo em janela Blank (Alt+Shift+B)', '#2e1065', 'rgba(167,139,250,0.45)', '#ddd6fe');
     const guideBtn = makeTopPill('GUIA', 'Abrir Modal de Guia (GitHub JSON) - Alt+Shift+G', '#1e3a8a', 'rgba(96,165,250,0.45)', '#93c5fd');
     const charHudBtn = makeTopPill('CHAR', 'Exibir HUD do Personagem, Resets, Stats & Build - Alt+Shift+C', '#134e4a', 'rgba(45,212,191,0.45)', '#5eead4');
     const reloadBtn = makeTopPill('RELOAD', 'Atualizar menu sem F5 - Alt+Shift+R', '#083344', 'rgba(34,211,238,0.35)', '#67e8f9');
@@ -3860,7 +4279,8 @@
       sendChat: sendChatMessage,
       sendChatQueue: sendChatSequence,
       resetCmd: () => sendChatMessage('/reset'),
-      resetAutoCmd: (s = 0, a = 0, v = 0, e = 0) => sendChatMessage(`/reset auto ${s} ${a} ${v} ${e}`),
+      resetAutoCmd: (s = charBuildState.autoResetStr, a = charBuildState.autoResetAgi, v = charBuildState.autoResetVit, e = charBuildState.autoResetEne) =>
+        sendChatMessage(`/reset auto ${s} ${a} ${v} ${e}`),
       suggestStats: suggestSmartDistribution,
       openBlankHud: openCharHudInBlankWindow,
       closeBlankHud: () => closeBlankWindowAndReturnToGame(true),
@@ -3937,6 +4357,7 @@
       },
       destroy: () => {
         isDestroying = true;
+        clearStatQueue();
         setBoth(false);
         stopMuAutoRetry();
         stopSpaceTimers();
