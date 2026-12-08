@@ -140,12 +140,13 @@
     title: '7WAMS Control — Guia Operacional & Log de Coleta',
     version: '2.1',
     updatedAt: localMeta.lastUpdate,
-    notice: 'HUD do Personagem móvel/redimensionável, opção de janela Blank, chat direto no canvas e distribuição inteligente por Classe × Resets × Pontos.',
+    notice: 'Menu total e CHAR HUD disponíveis na tela do jogo ou em janela Blank (about:blank) com retorno automático ao fechar.',
     sections: [
       {
         heading: 'Atalhos Rápidos',
         items: [
           { key: 'Alt + Shift + H', desc: 'Mostrar ou ocultar o menu superior' },
+          { key: 'Alt + Shift + B', desc: 'Alternar Menu Total entre Tela do Jogo e Janela Blank' },
           { key: 'Alt + Shift + X', desc: 'Ativar/Desativar TUDO (MuAuto + Auto-Space)' },
           { key: 'Alt + Shift + A', desc: 'Ativar/Desativar apenas MuAuto' },
           { key: 'Alt + Shift + S', desc: 'Ativar/Desativar apenas Auto-Space' },
@@ -158,7 +159,7 @@
       {
         heading: 'Reset & Distribuição Inteligente (HUD CHAR)',
         items: [
-          { key: 'Tela / Blank', desc: 'Alterna o CHAR HUD entre a tela do jogo ou uma janela about:blank auxiliar (volta ao fechar).' },
+          { key: 'Tela / Blank', desc: 'Alterna o CHAR HUD ou o Menu Total entre a tela do jogo e uma janela about:blank auxiliar.' },
           { key: '/reset & /reset auto 1 2 3 4', desc: 'Envia /reset ou /reset auto com os 4 valores (STR AGI VIT ENE) direto no chat.' },
           { key: 'Sugerir & Distribuir', desc: 'Calcula pontos usando Classe × Resets × Pts Disp. e envia /str, /agi, /vit e /ene.' }
         ]
@@ -245,6 +246,7 @@
     let extrasOpen = CONFIG.startExtrasOpen;
     let charHudOpen = CONFIG.startCharHudOpen;
     let charHudInBlank = false;
+    let mainMenuInBlank = false;
     let guideModalOpen = false;
     let cachedGuideData = null;
 
@@ -290,9 +292,11 @@
     let clickTimerId = null;
     let charHudTimerId = null;
     let blankWatchTimerId = null;
+    let mainMenuBlankWatchTimerId = null;
     let muAutoRetryTimerId = null;
     let remountTimerId = null;
     let blankPopupWin = null;
+    let mainMenuBlankWin = null;
     let isDestroying = false;
 
     let spaceCount = preservedState?.spaceCount ?? 0;
@@ -450,6 +454,7 @@
 
     let syncCharHudBuildFields = () => {};
     let renderBlankWindowState = () => {};
+    let renderMainMenuBlankState = () => {};
 
     const inferClassAndResetsFromStats = () => {
       const s = Number(charBuildState.str);
@@ -785,7 +790,7 @@
 
       if (stringToNewUtf8) {
         extraCallCount++;
-        const ptr = stringToNewUTF8(String(strVal || ''));
+        const ptr = stringToNewUtf8(String(strVal || ''));
         try {
           const res = fn(ptr);
           logDbg(`${fnName}("${strVal}") -> ${res}`, { force: true });
@@ -828,7 +833,6 @@
       touchLocalMeta('chat_history');
     };
 
-    // Dispara tecla individual para o canvas/window do jogo (SDL / Emscripten)
     const dispatchGameCharKey = (target, ch) => {
       const code = ch.charCodeAt(0);
       const isSlash = ch === '/';
@@ -850,7 +854,6 @@
       target.dispatchEvent(new KeyboardEvent('keyup', evInit));
     };
 
-    // Envia comando ou mensagem direto para o chat do jogo (abre com Enter, digita no canvas e envia com Enter)
     const sendChatMessage = (rawText) => {
       const text = String(rawText || '').trim();
       if (!text) return;
@@ -874,7 +877,6 @@
           try { target.focus({ preventScroll: true }); } catch (e) {}
         }
 
-        // Abre a linha de chat no jogo com Enter
         if (target && typeof target.dispatchEvent === 'function') {
           target.dispatchEvent(new KeyboardEvent('keydown', enterOpts));
           target.dispatchEvent(new KeyboardEvent('keyup', enterOpts));
@@ -1467,7 +1469,6 @@
     hudTopRight.append(hudModeBtn, hudInfoCmdBtn, hudCloseBtn);
     hudHeader.append(hudTitle, hudTopRight);
 
-    // Arraste livre pelo cabeçalho do CHAR HUD na tela
     let isDraggingHud = false;
     let dragOffsetX = 0;
     let dragOffsetY = 0;
@@ -1790,7 +1791,7 @@
       renderBlankWindowState();
     };
 
-    // --- Janela Blank Auxiliar (minimizada/movível fora do jogo e conectada ao controle) ---
+    // --- Janela Blank Auxiliar do CHAR HUD ---
     const stopBlankWatcher = () => {
       if (blankWatchTimerId) {
         clearInterval(blankWatchTimerId);
@@ -1827,7 +1828,6 @@
         setTxt('bPts', `${info.points ?? 0} pts`);
         setTxt('bStats', `S:${info.str ?? '-'} A:${info.agi ?? '-'} V:${info.vit ?? '-'} E:${info.ene ?? '-'}`);
         setTxt('bAuto', `Auto-Space: ${spaceOn ? 'ON' : 'OFF'} | MuAuto: ${muAutoOn ? 'ON' : 'OFF'}`);
-        setTxt('bDistPreview', `${charBuildState.distStr} ${charBuildState.distAgi} ${charBuildState.distVit} ${charBuildState.distEne}`);
       } catch (e) {}
     };
 
@@ -1840,7 +1840,6 @@
         return;
       }
 
-      // Abre janela compacta em about:blank (pode minimizar ou mover para fora da área do jogo)
       const w = window.open('about:blank', 'k7_wams_blank_hud', 'width=340,height=340,left=1200,top=40,resizable=yes,scrollbars=yes');
       if (!w) {
         charHudInBlank = false;
@@ -1872,7 +1871,7 @@
           <span>7WAMS BLANK HUD</span>
           <div>
             <button id="bReturnGame" title="Voltar para a tela do jogo">Na Tela</button>
-            <button id="bMinHint" title="Dica: use o botão — da janela para minimizar">Min (-)</button>
+            <button id="bMinHint" title="Envia foco de volta para o jogo">Foco Jogo</button>
           </div>
         </div>
         <div class="row"><span class="k">Char:</span><span id="bChar">-</span></div>
@@ -1954,6 +1953,246 @@
           return;
         }
         renderBlankWindowState();
+      }, 900);
+    };
+
+    // --- Janela Blank Auxiliar do MENU TOTAL ---
+    const stopMainMenuBlankWatcher = () => {
+      if (mainMenuBlankWatchTimerId) {
+        clearInterval(mainMenuBlankWatchTimerId);
+        mainMenuBlankWatchTimerId = null;
+      }
+    };
+
+    const closeMainMenuBlankWindow = () => {
+      stopMainMenuBlankWatcher();
+      mainMenuInBlank = false;
+      if (mainMenuBlankWin && !mainMenuBlankWin.closed) {
+        try { mainMenuBlankWin.close(); } catch (e) {}
+      }
+      mainMenuBlankWin = null;
+      if (root) {
+        root.style.display = 'flex';
+      }
+      syncUi();
+    };
+
+    renderMainMenuBlankState = () => {
+      if (!mainMenuInBlank || !mainMenuBlankWin || mainMenuBlankWin.closed) return;
+      try {
+        const docM = mainMenuBlankWin.document;
+        const bothOn = muAutoOn && spaceOn;
+        const setTxt = (id, t) => {
+          const el = docM.getElementById(id);
+          if (el) el.textContent = t;
+        };
+        setTxt('mBothBtn', bothOn ? 'TUDO: ON' : 'TUDO: OFF');
+        setTxt('mAutoBtn', muAutoOn ? 'MuAuto: ON' : 'MuAuto: OFF');
+        setTxt('mSpaceBtn', spaceOn ? `Auto-Space: ON (${spaceProfile})` : 'Auto-Space: OFF');
+        setTxt('mStrictBtn', strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE');
+        setTxt('mDropStatus', dropStatusEl ? dropStatusEl.textContent : 'Drop alvo: -');
+        setTxt('mStatsLine', `SP:${spaceCount} AU:${muAutoCount} EX:${extraCallCount} | ${localMeta.lastUpdate}`);
+
+        const selEl = docM.getElementById('mProfileSel');
+        if (selEl && selEl.value !== spaceProfile) selEl.value = spaceProfile;
+        const distEl = docM.getElementById('mDistInp');
+        if (distEl && docM.activeElement !== distEl) distEl.value = String(maxCollectDistance);
+        const ppsEl = docM.getElementById('mPpsInp');
+        if (ppsEl && docM.activeElement !== ppsEl) ppsEl.value = String(maxSafeSpacePps);
+        const intEl = docM.getElementById('mIntInp');
+        if (intEl && docM.activeElement !== intEl) intEl.value = String(CONFIG.spaceIntervalMs);
+      } catch (e) {}
+    };
+
+    const openMainMenuInBlankWindow = () => {
+      if (mainMenuBlankWin && !mainMenuBlankWin.closed) {
+        try { mainMenuBlankWin.focus(); } catch (e) {}
+        mainMenuInBlank = true;
+        root.style.display = 'none';
+        renderMainMenuBlankState();
+        return;
+      }
+
+      const w = window.open('about:blank', 'k7_wams_blank_menu', 'width=350,height=540,left=1200,top=390,resizable=yes,scrollbars=yes');
+      if (!w) {
+        mainMenuInBlank = false;
+        root.style.display = 'flex';
+        return;
+      }
+
+      mainMenuBlankWin = w;
+      mainMenuInBlank = true;
+      root.style.display = 'none';
+
+      const profileOptionsHtml = Object.entries(SPACE_PROFILES)
+        .map(([key, cfg]) => `<option value="${key}" ${key === spaceProfile ? 'selected' : ''}>${cfg.label}</option>`)
+        .join('');
+
+      w.document.open();
+      w.document.write(`<!DOCTYPE html><html><head><meta charset="utf-8"><title>7WAMS — MENU TOTAL</title><style>
+        body{margin:0;padding:10px;background:#161b22;color:#e6edf3;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11.5px;display:flex;flex-direction:column;gap:7px;}
+        .top{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid rgba(255,255,255,.12);padding-bottom:6px;font-weight:800;color:#8b949e;font-size:11px;}
+        .top strong{color:#e6edf3;}
+        button{padding:6px 8px;border-radius:6px;border:1px solid rgba(255,255,255,.16);background:#21262d;color:#e6edf3;font-weight:700;font-size:11px;cursor:pointer;}
+        .act{width:100%;text-align:left;padding:8px 10px;font-size:12px;}
+        .row3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:4px;}
+        .row2{display:grid;grid-template-columns:1fr 1fr;gap:4px;}
+        .field{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:11px;color:#8b949e;}
+        select,input{padding:4px 6px;border-radius:5px;border:1px solid rgba(255,255,255,.2);background:#0d1117;color:#e6edf3;font-size:11px;}
+        select{flex:1;}
+        input[type="number"],input[type="text"]{width:84px;text-align:right;font-family:monospace;}
+        .chatbox{display:flex;gap:4px;}
+        .chatbox input{flex:1;text-align:left;}
+        .status{font-family:monospace;font-size:9.5px;color:#7dd3fc;background:#083344;padding:4px 6px;border-radius:4px;}
+        .foot{font-family:monospace;font-size:9.5px;color:#8b949e;text-align:center;}
+      </style></head><body>
+        <div class="top">
+          <strong>7WAMS MENU (BLANK)</strong>
+          <div style="display:flex;gap:4px;">
+            <button id="mReturnGame" title="Trazer o menu de volta para a tela do jogo">Na Tela</button>
+            <button id="mFocusGame" title="Devolver foco para o jogo">Foco Jogo</button>
+          </div>
+        </div>
+        <button id="mBothBtn" class="act">TUDO: OFF</button>
+        <button id="mAutoBtn" class="act">MuAuto: OFF</button>
+        <button id="mSpaceBtn" class="act">Auto-Space: OFF</button>
+        <div class="row3">
+          <button id="mPulseBtn">1x Space</button>
+          <button id="mBlockBtn">Bloq Type</button>
+          <button id="mStrictBtn">${strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE'}</button>
+        </div>
+        <div class="field">
+          <span>Filtro Space:</span>
+          <select id="mProfileSel">${profileOptionsHtml}</select>
+        </div>
+        <div class="field">
+          <span>Distância Máx:</span>
+          <input id="mDistInp" type="number" min="1" max="60" value="${maxCollectDistance}">
+        </div>
+        <div class="field">
+          <span>Teto Space PPS:</span>
+          <input id="mPpsInp" type="number" min="0" max="100" value="${maxSafeSpacePps}">
+        </div>
+        <div class="field">
+          <span>Intervalo (ms):</span>
+          <input id="mIntInp" type="number" min="30" max="5000" value="${CONFIG.spaceIntervalMs}">
+        </div>
+        <div id="mDropStatus" class="status">Drop alvo: aguardando 0x20...</div>
+        <div class="chatbox">
+          <input id="mChatInp" type="text" value="/info" placeholder="comando (↑/↓, Enter)">
+          <button id="mChatBtn">Chat</button>
+        </div>
+        <div class="row2">
+          <button id="mCharBtn">HUD CHAR</button>
+          <button id="mGuideBtn">GUIA JSON</button>
+        </div>
+        <div id="mStatsLine" class="foot">SP:0 AU:0 EX:0</div>
+      </body></html>`);
+      w.document.close();
+
+      w.document.getElementById('mReturnGame')?.addEventListener('click', () => {
+        closeMainMenuBlankWindow();
+      });
+      w.document.getElementById('mFocusGame')?.addEventListener('click', () => {
+        try { w.blur(); window.focus(); } catch (e) {}
+      });
+      w.document.getElementById('mBothBtn')?.addEventListener('click', () => {
+        setBoth(!(muAutoOn && spaceOn));
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mAutoBtn')?.addEventListener('click', () => {
+        setMuAuto(!muAutoOn);
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mSpaceBtn')?.addEventListener('click', () => {
+        setAutoSpace(!spaceOn);
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mPulseBtn')?.addEventListener('click', () => {
+        emitSingleSpaceKey(CONFIG.spaceHoldMs, true);
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mBlockBtn')?.addEventListener('click', () => {
+        if (lastDropSeen && typeof lastDropSeen.type === 'number') {
+          blockedDropTypes.add(lastDropSeen.type);
+          touchLocalMeta('block_type');
+          syncStatsUi();
+          renderMainMenuBlankState();
+        }
+      });
+      w.document.getElementById('mStrictBtn')?.addEventListener('click', () => {
+        strictFilterMode = !strictFilterMode;
+        touchLocalMeta('strict_mode');
+        syncUi();
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mProfileSel')?.addEventListener('change', (ev) => {
+        applySpaceProfile(ev.target.value);
+        renderMainMenuBlankState();
+      });
+      w.document.getElementById('mDistInp')?.addEventListener('change', (ev) => {
+        maxCollectDistance = Math.max(1, Math.min(60, Number(ev.target.value) || 12));
+        distInput.value = String(maxCollectDistance);
+        touchLocalMeta('max_distance');
+        syncUi();
+      });
+      w.document.getElementById('mPpsInp')?.addEventListener('change', (ev) => {
+        maxSafeSpacePps = Math.max(0, Math.min(100, Number(ev.target.value) || 0));
+        ppsGuardInput.value = String(maxSafeSpacePps);
+        touchLocalMeta('max_pps');
+        syncUi();
+      });
+      w.document.getElementById('mIntInp')?.addEventListener('change', (ev) => {
+        const val = Math.max(30, Number(ev.target.value) || 180);
+        CONFIG.spaceIntervalMs = val;
+        intervalInput.value = String(val);
+        touchLocalMeta('interval_change');
+        if (spaceOn) setAutoSpace(true);
+      });
+
+      const mChatInp = w.document.getElementById('mChatInp');
+      const doSendBlankChat = () => {
+        if (!mChatInp) return;
+        sendChatMessage(mChatInp.value);
+        renderMainMenuBlankState();
+      };
+      w.document.getElementById('mChatBtn')?.addEventListener('click', doSendBlankChat);
+      mChatInp?.addEventListener('keydown', (ev) => {
+        if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          if (!chatHistory.length) return;
+          chatHistoryIndex = Math.max(0, chatHistoryIndex - 1);
+          mChatInp.value = chatHistory[chatHistoryIndex] || '';
+        } else if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          if (!chatHistory.length) return;
+          chatHistoryIndex = Math.min(chatHistory.length, chatHistoryIndex + 1);
+          mChatInp.value = chatHistoryIndex < chatHistory.length ? (chatHistory[chatHistoryIndex] || '') : '';
+        } else if (ev.key === 'Enter') {
+          ev.preventDefault();
+          doSendBlankChat();
+        }
+      });
+
+      w.document.getElementById('mCharBtn')?.addEventListener('click', () => {
+        setCharHudOpen(!charHudOpen);
+      });
+      w.document.getElementById('mGuideBtn')?.addEventListener('click', () => {
+        setGuideModalOpen(!guideModalOpen);
+      });
+
+      w.addEventListener('beforeunload', () => {
+        closeMainMenuBlankWindow();
+      });
+
+      renderMainMenuBlankState();
+      stopMainMenuBlankWatcher();
+      mainMenuBlankWatchTimerId = setInterval(() => {
+        if (!mainMenuBlankWin || mainMenuBlankWin.closed) {
+          closeMainMenuBlankWindow();
+          return;
+        }
+        renderMainMenuBlankState();
       }, 900);
     };
 
@@ -2398,7 +2637,7 @@
     headerTitle.textContent = '7WAMS v2.1';
 
     const topBtnGroup = document.createElement('div');
-    Object.assign(topBtnGroup.style, { display: 'flex', gap: '4px' });
+    Object.assign(topBtnGroup.style, { display: 'flex', gap: '3px' });
 
     const makeTopPill = (txt, title, bg, border, color) => {
       const b = document.createElement('button');
@@ -2406,23 +2645,24 @@
       b.textContent = txt;
       b.title = title;
       Object.assign(b.style, {
-        padding: '2px 6px',
+        padding: '2px 5px',
         borderRadius: '4px',
         border: `1px solid ${border}`,
         background: bg,
         color,
-        fontSize: '9px',
+        fontSize: '8.5px',
         fontWeight: '700',
         cursor: 'pointer'
       });
       return b;
     };
 
+    const mainBlankBtn = makeTopPill('BLANK', 'Abrir Menu Total em janela Blank (Alt+Shift+B)', '#2e1065', 'rgba(167,139,250,0.45)', '#ddd6fe');
     const guideBtn = makeTopPill('GUIA', 'Abrir Modal de Guia (GitHub JSON) - Alt+Shift+G', '#1e3a8a', 'rgba(96,165,250,0.45)', '#93c5fd');
     const charHudBtn = makeTopPill('CHAR', 'Exibir HUD do Personagem, Resets, Stats & Build - Alt+Shift+C', '#134e4a', 'rgba(45,212,191,0.45)', '#5eead4');
     const reloadBtn = makeTopPill('RELOAD', 'Atualizar menu sem F5 - Alt+Shift+R', '#083344', 'rgba(34,211,238,0.35)', '#67e8f9');
 
-    topBtnGroup.append(guideBtn, charHudBtn, reloadBtn);
+    topBtnGroup.append(mainBlankBtn, guideBtn, charHudBtn, reloadBtn);
     header.append(headerTitle, topBtnGroup);
 
     const makeActionBtn = (label, hotkeyText) => {
@@ -3034,7 +3274,7 @@
     metaFooter.textContent = `last-update: ${localMeta.lastUpdate} • mod: #${localMeta.modifiedCount}`;
 
     const hint = document.createElement('div');
-    hint.textContent = 'Menu: Alt+Shift+H • Guia: Alt+Shift+G • Char: Alt+Shift+C';
+    hint.textContent = 'Menu: Alt+Shift+H • Blank: Alt+Shift+B • Char: Alt+Shift+C';
     Object.assign(hint.style, {
       fontSize: '9.5px',
       color: '#6e7681',
@@ -3086,6 +3326,7 @@
       logBtn.style.background = logEnabled ? '#0e7490' : '#21262d';
       logBtn.style.borderColor = logEnabled ? '#22d3ee' : 'rgba(255,255,255,0.16)';
       refreshMetaFooter();
+      renderMainMenuBlankState();
     };
 
     const syncTopCollapseOffset = () => {
@@ -3106,6 +3347,7 @@
       spaceRow.left.textContent = spaceOn ? `Auto-Space: ON (${spaceProfile})` : 'Auto-Space: OFF';
       strictModeBtn.textContent = strictFilterMode ? 'Modo: ESTRITO' : 'Modo: LIVRE';
       hudModeBtn.textContent = charHudInBlank ? 'NA TELA' : 'BLANK';
+      mainBlankBtn.textContent = mainMenuInBlank ? 'NA TELA' : 'BLANK';
       profileSelect.value = spaceProfile;
       customTypesRow.style.display = spaceProfile === 'CUSTOM_TYPES' ? 'flex' : 'none';
       extrasToggleBtn.left.textContent = extrasOpen ? 'Todas Funções & Lacunas: ON' : 'Todas Funções & Lacunas: OFF';
@@ -3130,6 +3372,7 @@
       styleBtnState(clockBtn, clockScale !== 1, '#7f1d1d', '#f87171');
 
       charHudBtn.style.background = charHudOpen ? '#0f766e' : '#134e4a';
+      mainBlankBtn.style.background = mainMenuInBlank ? '#4c1d95' : '#2e1065';
 
       tabDot.style.background = anyOn ? '#22d3ee' : '#6e7681';
       tabArrow.textContent = collapsed ? '▼' : '▲';
@@ -3256,6 +3499,14 @@
     window.addEventListener('resize', onWindowResize);
 
     tabBtn.addEventListener('click', (e) => { e.stopPropagation(); setCollapsed(!collapsed); });
+    mainBlankBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (mainMenuInBlank) {
+        closeMainMenuBlankWindow();
+      } else {
+        openMainMenuInBlankWindow();
+      }
+    });
     guideBtn.addEventListener('click', (e) => { e.stopPropagation(); setGuideModalOpen(!guideModalOpen); });
     charHudBtn.addEventListener('click', (e) => { e.stopPropagation(); setCharHudOpen(!charHudOpen); });
     reloadBtn.addEventListener('click', (e) => { e.stopPropagation(); reloadMenu({ keepState: true }); });
@@ -3575,6 +3826,13 @@
       } else if (e.code === 'KeyS') {
         e.preventDefault();
         setAutoSpace(!spaceOn);
+      } else if (e.code === 'KeyB') {
+        e.preventDefault();
+        if (mainMenuInBlank) {
+          closeMainMenuBlankWindow();
+        } else {
+          openMainMenuInBlankWindow();
+        }
       } else if (e.code === 'KeyH') {
         e.preventDefault();
         setCollapsed(!collapsed);
@@ -3606,6 +3864,8 @@
       suggestStats: suggestSmartDistribution,
       openBlankHud: openCharHudInBlankWindow,
       closeBlankHud: () => closeBlankWindowAndReturnToGame(true),
+      openBlankMenu: openMainMenuInBlankWindow,
+      closeBlankMenu: closeMainMenuBlankWindow,
       chatHistory: () => chatHistory.slice(),
       lastUpdate: () => localMeta.lastUpdate,
       meta: () => ({ ...localMeta }),
@@ -3681,6 +3941,7 @@
         stopMuAutoRetry();
         stopSpaceTimers();
         stopBlankWatcher();
+        stopMainMenuBlankWatcher();
         setAutoClickMode('OFF');
         setClockScale(1);
         stopPointerLoop();
@@ -3695,7 +3956,11 @@
         if (blankPopupWin && !blankPopupWin.closed) {
           try { blankPopupWin.close(); } catch (e) {}
         }
+        if (mainMenuBlankWin && !mainMenuBlankWin.closed) {
+          try { mainMenuBlankWin.close(); } catch (e) {}
+        }
         blankPopupWin = null;
+        mainMenuBlankWin = null;
         domObserver.disconnect();
         if (frame) {
           frame.removeEventListener('load', onFrameLoad);
