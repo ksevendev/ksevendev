@@ -15,7 +15,7 @@
 // ==/UserScript==
 
 (() => {
-  const META_STORAGE_KEY = 'k7_wams_last_update_v2';
+  const META_STORAGE_KEY = 'k7_wams_last_update_v2_1';
 
   const formatPtBrDateTime = (dateObj = new Date()) => {
     const pad = (n) => String(n).padStart(2, '0');
