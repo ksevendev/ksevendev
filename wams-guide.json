@@ -1,27 +1,37 @@
 {
   "title": "7WAMS Control — Guia Operacional & Auditoria",
-  "version": "1.7",
-  "updatedAt": "2026-12-03",
-  "notice": "Ambiente de teste e auditoria autoritativa do emulador WAMS / WebGL2.",
+  "version": "2.1",
+  "updatedAt": "2026-12-07",
+  "notice": "Ambiente de teste e auditoria do emulador WAMS / WebGL2 com filtro de drops, histórico de chat (↑/↓) e CHAR HUD com resets e distribuição por classe.",
   "sections": [
     {
       "heading": "Atalhos de Teclado",
       "items": [
-        { "key": "Alt + Shift + H", "desc": "Recolher ou expandir o menu lateral" },
+        { "key": "Alt + Shift + H", "desc": "Recolher ou expandir o menu no topo" },
         { "key": "Alt + Shift + X", "desc": "Alternar TUDO (MuAuto + Auto-Space)" },
-        { "key": "Alt + Shift + A", "desc": "Alternar apenas MuAuto (postMessage)" },
+        { "key": "Alt + Shift + A", "desc": "Alternar apenas MuAuto (com retry em frame/WASM)" },
         { "key": "Alt + Shift + S", "desc": "Alternar apenas Auto-Space" },
         { "key": "Alt + Shift + P", "desc": "Capturar posição atual do cursor para X e Y" },
-        { "key": "Alt + Shift + C", "desc": "Exibir ou ocultar o HUD de Personagem na tela" },
+        { "key": "Alt + Shift + C", "desc": "Exibir ou ocultar o HUD de Personagem, Resets & Stats na tela" },
         { "key": "Alt + Shift + G", "desc": "Abrir ou fechar este Guia JSON do GitHub" },
         { "key": "Alt + Shift + R", "desc": "Recarregar menu sem F5 mantendo configurações" }
       ]
     },
     {
-      "heading": "Dados do Personagem & Sessão (CHAR HUD)",
+      "heading": "Dados do Personagem, Resets & Build (CHAR HUD)",
       "items": [
-        { "key": "_mu_ident()", "desc": "Lê conta, personagem, mapa e cena diretamente do heap WASM." },
+        { "key": "_mu_ident() & Rede", "desc": "Lê conta, personagem, mapa, cena, level, resets, pontos disponíveis e stats a partir do heap e do fluxo de rede." },
+        { "key": "/reset & /reset auto", "desc": "Envia /reset direto ou /reset auto 1 2 3 4 (STR AGI VIT ENE) com os valores configurados." },
+        { "key": "Sugerir & Distribuir", "desc": "Calcula pontos por classe (DW, DK, FE, MG, DL) e envia /str, /agi, /vit e /ene em sequência segura." },
         { "key": "Rede / PPS", "desc": "Monitora pacotes WebSocket enviados (TX), recebidos (RX) e pacotes/segundo (PPS)." }
+      ]
+    },
+    {
+      "heading": "Auto-Space, Filtro de Drops & Chat",
+      "items": [
+        { "key": "Filtro Space & Bloq Type", "desc": "Seleciona perfis (Zen 463, Zen + Joias/Box, Custom Types, Calmo, Padrão, Rápido, Rajada), modo Livre/Estrito e bloqueio rápido de type na sessão." },
+        { "key": "Log de Coletados", "desc": "Registra horário, tipo, type, key, posição, distância, idade, slot (0x22), valor, nível e options." },
+        { "key": "Chat & ↑ / ↓", "desc": "Envia comandos com segurança via Enter/input e navega pelo histórico de mensagens com as setas ↑ e ↓." }
       ]
     },
     {
@@ -29,7 +39,7 @@
       "items": [
         { "key": "Editar LS", "desc": "Altera mu97k-hwid ou chaves no localStorage para validar vínculo no servidor." },
         { "key": "Scan / Refinar / Editar Mem", "desc": "Localiza e altera Int32 na memória linear HEAP32 do WASM para testar se o servidor bloqueia valores adulterados no cliente." },
-        { "key": "Clock & AutoClick", "desc": "Simula aceleração de relógio (Speed Hack) e flood de clique para testar rate-limit." }
+        { "key": "Clock & AutoClick", "desc": "Simula aceleração de relógio e clique automático para testar rate-limit." }
       ]
     }
   ]
